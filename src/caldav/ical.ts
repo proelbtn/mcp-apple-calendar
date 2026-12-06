@@ -1,10 +1,18 @@
 import ICAL from 'ical.js';
 import {Rfc6868ParseError, deserializeContentLine, serializeContentLine, unfoldIcsLines, type IcsParameterValue} from './rfc6868.js';
-import {CalDAVError, type CalendarEvent, type EditableEventFields, type ICalExtraProperty} from './types.js';
+import {
+  CalDAVError,
+  type CalendarEvent,
+  type EditableEventFields,
+  type ICalExtraProperty,
+  type StructuredLocation,
+  type StructuredLocationInput,
+} from './types.js';
 
 const MAX_RECURRENCE_OCCURRENCES = 500;
 const DATE_ONLY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 const IDENTIFIER_REGEX = /^[A-Za-z0-9-]+$/;
+const GEO_URI_REGEX = /^geo:([-+]?\d+(?:\.\d+)?),([-+]?\d+(?:\.\d+)?)(?:,[-+]?\d+(?:\.\d+)?)?(?:;.*)?$/i;
 
 type JcalProperty = [string, Record<string, string | string[]>, string, ...unknown[]];
 type JcalComponent = [string, JcalProperty[], JcalComponent[]];
@@ -80,6 +88,59 @@ function getRecurrenceRuleString(component: ICAL.Component): string | undefined 
 
 const TYPED_VEVENT_PROPERTIES = new Set(['UID', 'SUMMARY', 'DTSTART', 'DTEND', 'DESCRIPTION', 'LOCATION', 'URL', 'RRULE', 'RECURRENCE-ID']);
 
+function getCaseInsensitiveParam(params: Record<string, string | string[]>, targetKey: string): string | undefined {
+  for (const [key, value] of Object.entries(params)) {
+    if (key.toLowerCase() === targetKey && typeof value === 'string' && value !== '') {
+      return value;
+    }
+  }
+  return undefined;
+}
+
+function extractStructuredLocation(component: ICAL.Component): StructuredLocation | undefined {
+  const prop = component.getFirstProperty('x-apple-structured-location');
+  if (prop === null || prop === undefined) {
+    return undefined;
+  }
+
+  const rawValue = prop.getFirstValue();
+  if (typeof rawValue !== 'string') {
+    return undefined;
+  }
+
+  const match = GEO_URI_REGEX.exec(rawValue.trim());
+  if (match === null) {
+    return undefined;
+  }
+
+  const latitude = Number(match[1]);
+  const longitude = Number(match[2]);
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) {
+    return undefined;
+  }
+
+  const jcalProp = prop.toJSON() as [string, Record<string, string | string[]>, ...unknown[]];
+  const rawParams = jcalProp[1] ?? {};
+  const title = getCaseInsensitiveParam(rawParams, 'x-title');
+  const address = getCaseInsensitiveParam(rawParams, 'x-address');
+  const rawRadius = getCaseInsensitiveParam(rawParams, 'x-apple-radius');
+  let radius: number | undefined;
+  if (rawRadius !== undefined) {
+    const parsedRadius = Number(rawRadius);
+    if (Number.isFinite(parsedRadius) && parsedRadius >= 0) {
+      radius = parsedRadius;
+    }
+  }
+
+  return {
+    ...(title !== undefined ? {title} : {}),
+    ...(address !== undefined ? {address} : {}),
+    latitude,
+    longitude,
+    ...(radius !== undefined ? {radius} : {}),
+  };
+}
+
 function extractExtraProperties(component: ICAL.Component): Readonly<Record<string, readonly ICalExtraProperty[]>> | undefined {
   const result: Record<string, ICalExtraProperty[]> = {};
 
@@ -131,6 +192,7 @@ function buildCalendarEventRecord(
   const url = getOptionalStringProp(component, 'url');
   const description = event.description || undefined;
   const location = event.location || undefined;
+  const structuredLocation = extractStructuredLocation(component);
   const extraProperties = extractExtraProperties(component);
 
   return {
@@ -143,6 +205,7 @@ function buildCalendarEventRecord(
     allDay,
     ...(description !== undefined ? {description} : {}),
     ...(location !== undefined ? {location} : {}),
+    ...(structuredLocation !== undefined ? {structuredLocation} : {}),
     ...(url !== undefined ? {url} : {}),
     ...(options.recurrenceRule !== undefined ? {recurrenceRule: options.recurrenceRule} : {}),
     isRecurring: options.isRecurring,
@@ -424,11 +487,7 @@ function setTimeProperty(component: ICAL.Component, propName: 'dtstart' | 'dtend
   component.addProperty(prop);
 }
 
-function applyOptionalStringProp(
-  component: ICAL.Component,
-  propName: 'description' | 'location' | 'url',
-  value: string | null | undefined,
-): void {
+function applyOptionalStringProp(component: ICAL.Component, propName: 'description' | 'url', value: string | null | undefined): void {
   if (value === undefined) {
     return;
   }
@@ -437,6 +496,83 @@ function applyOptionalStringProp(
     return;
   }
   component.addPropertyWithValue(propName, value);
+}
+
+function buildStructuredLocationProperty(component: ICAL.Component, input: StructuredLocationInput): ICAL.Property {
+  const title = input.title.trim();
+  if (title === '') {
+    throw new CalDAVError('validation_error', 'structuredLocation.title must not be empty');
+  }
+  if (!Number.isFinite(input.latitude) || input.latitude < -90 || input.latitude > 90) {
+    throw new CalDAVError('validation_error', 'structuredLocation.latitude must be a finite number between -90 and 90');
+  }
+  if (!Number.isFinite(input.longitude) || input.longitude < -180 || input.longitude > 180) {
+    throw new CalDAVError('validation_error', 'structuredLocation.longitude must be a finite number between -180 and 180');
+  }
+  if (input.radius !== undefined && (!Number.isFinite(input.radius) || input.radius < 0)) {
+    throw new CalDAVError('validation_error', 'structuredLocation.radius must be a non-negative finite number');
+  }
+
+  const trimmedAddress = input.address?.trim();
+  if (input.address !== undefined && trimmedAddress === '') {
+    throw new CalDAVError('validation_error', 'structuredLocation.address must not be empty when provided');
+  }
+
+  const params: Record<string, string> = {};
+  if (trimmedAddress !== undefined) {
+    params['x-address'] = trimmedAddress;
+  }
+  if (input.radius !== undefined) {
+    params['x-apple-radius'] = String(input.radius);
+  }
+  params['x-apple-referenceframe'] = '1';
+  params['x-title'] = trimmedAddress !== undefined ? `${title}\n${trimmedAddress}` : title;
+
+  return new ICAL.Property(['x-apple-structured-location', params, 'uri', `geo:${input.latitude},${input.longitude}`], component);
+}
+
+function applyLocationProperties(
+  component: ICAL.Component,
+  location: string | null | undefined,
+  structuredLocation: StructuredLocationInput | null | undefined,
+): void {
+  const isClearingLocation = location === '' || location === null;
+  const hasStructuredLocation = structuredLocation !== undefined && structuredLocation !== null;
+
+  if (isClearingLocation && hasStructuredLocation) {
+    throw new CalDAVError('validation_error', 'location cannot be empty ("") when structuredLocation is provided');
+  }
+
+  if (location === undefined && structuredLocation === undefined) {
+    return;
+  }
+
+  if (isClearingLocation || structuredLocation === null) {
+    component.removeAllProperties('location');
+    component.removeAllProperties('x-apple-structured-location');
+    return;
+  }
+
+  if (location !== undefined && !hasStructuredLocation) {
+    component.removeAllProperties('location');
+    component.addPropertyWithValue('location', location);
+    component.removeAllProperties('x-apple-structured-location');
+    return;
+  }
+
+  if (location === undefined && hasStructuredLocation) {
+    component.removeAllProperties('location');
+    component.removeAllProperties('x-apple-structured-location');
+    component.addProperty(buildStructuredLocationProperty(component, structuredLocation));
+    return;
+  }
+
+  if (location !== undefined && hasStructuredLocation) {
+    component.removeAllProperties('location');
+    component.addPropertyWithValue('location', location);
+    component.removeAllProperties('x-apple-structured-location');
+    component.addProperty(buildStructuredLocationProperty(component, structuredLocation));
+  }
 }
 
 /**
@@ -451,6 +587,7 @@ export function buildNewEventIcs(
     readonly allDay?: boolean;
     readonly description?: string | null;
     readonly location?: string | null;
+    readonly structuredLocation?: StructuredLocationInput | null;
     readonly url?: string | null;
   },
 ): string {
@@ -478,7 +615,7 @@ export function buildNewEventIcs(
   vevent.addPropertyWithValue('sequence', 0);
 
   applyOptionalStringProp(vevent, 'description', fields.description);
-  applyOptionalStringProp(vevent, 'location', fields.location);
+  applyLocationProperties(vevent, fields.location, fields.structuredLocation);
   applyOptionalStringProp(vevent, 'url', fields.url);
 
   vcalendar.addSubcomponent(vevent);
@@ -545,7 +682,7 @@ export function mergeUpdateEventIcs(existingIcs: string, fields: EditableEventFi
   }
 
   applyOptionalStringProp(targetComp, 'description', fields.description);
-  applyOptionalStringProp(targetComp, 'location', fields.location);
+  applyLocationProperties(targetComp, fields.location, fields.structuredLocation);
   applyOptionalStringProp(targetComp, 'url', fields.url);
 
   setTimeProperty(targetComp, 'dtstamp', ICAL.Time.fromJSDate(new Date(), true));

@@ -5,13 +5,29 @@ import {executeToolWithAudit, type ToolContext} from './calendars.js';
 const UTC_DATETIME_HINT =
   'ISO 8601 UTC date-time string (e.g. "2026-06-01T09:00:00Z"). For all-day events, use "YYYY-MM-DD" (end date is exclusive per RFC 5545).';
 
+const structuredLocationSchema = z
+  .object({
+    title: z.string().min(1).describe('Display name of the venue or place (stored in X-TITLE).'),
+    address: z.string().min(1).optional().describe('Formatted street/postal address (stored in X-ADDRESS and appended to X-TITLE).'),
+    latitude: z.number().min(-90).max(90).describe('WGS84 latitude in decimal degrees.'),
+    longitude: z.number().min(-180).max(180).describe('WGS84 longitude in decimal degrees.'),
+    radius: z.number().min(0).optional().describe('Optional geofence radius in meters (stored in X-APPLE-RADIUS).'),
+  })
+  .strict();
+
+const LOCATION_INTERACTION_HINT =
+  'Location rules: passing only location sets LOCATION and clears X-APPLE-STRUCTURED-LOCATION; passing only structuredLocation sets X-APPLE-STRUCTURED-LOCATION and clears LOCATION (pass location too if non-Apple clients need plain text); passing both updates both; passing location: "" clears both (cannot be combined with structuredLocation).';
+
 const editableFieldsShape = {
   summary: z.string().min(1).describe('Title of the event.'),
   start: z.string().min(1).describe(`Start time. ${UTC_DATETIME_HINT}`),
   end: z.string().min(1).describe(`End time. ${UTC_DATETIME_HINT}`),
   allDay: z.boolean().optional().describe('Set true for an all-day event using YYYY-MM-DD start and exclusive YYYY-MM-DD end.'),
   description: z.string().optional().describe('Event description.'),
-  location: z.string().optional().describe('Event location.'),
+  location: z.string().optional().describe(`Plain-text event location (LOCATION). ${LOCATION_INTERACTION_HINT}`),
+  structuredLocation: structuredLocationSchema
+    .optional()
+    .describe(`Apple Calendar structured location (X-APPLE-STRUCTURED-LOCATION). ${LOCATION_INTERACTION_HINT}`),
   url: z.string().optional().describe('Associated URL.'),
 };
 
@@ -34,7 +50,10 @@ const getEventSchema = z
 
 const searchEventsSchema = z
   .object({
-    query: z.string().min(1).describe('Case-insensitive keyword matched against summary, description, and location.'),
+    query: z
+      .string()
+      .min(1)
+      .describe('Case-insensitive keyword matched against summary, description, location, and structuredLocation (title/address).'),
     calendarId: z.string().min(1).optional().describe('Target calendarId from list_calendars. Omit to search across all calendars.'),
     timeMin: z.string().min(1).optional().describe('Optional lower bound in ISO 8601 UTC format (must be paired with timeMax).'),
     timeMax: z.string().min(1).optional().describe('Optional upper bound in ISO 8601 UTC format (must be paired with timeMin).'),
@@ -59,7 +78,15 @@ const updateEventSchema = z
     end: editableFieldsShape.end.optional(),
     allDay: editableFieldsShape.allDay,
     description: z.string().optional().describe('Event description. Pass "" to clear or omit to leave unchanged.'),
-    location: z.string().optional().describe('Event location. Pass "" to clear or omit to leave unchanged.'),
+    location: z
+      .string()
+      .optional()
+      .describe(
+        `Plain-text event location (LOCATION). Pass "" to clear both location and structuredLocation. ${LOCATION_INTERACTION_HINT}`,
+      ),
+    structuredLocation: structuredLocationSchema
+      .optional()
+      .describe(`Apple Calendar structured location (X-APPLE-STRUCTURED-LOCATION). ${LOCATION_INTERACTION_HINT}`),
     url: z.string().optional().describe('Associated URL. Pass "" to clear or omit to leave unchanged.'),
   })
   .strict();
@@ -123,7 +150,8 @@ export function registerEventTools(server: McpServer, context: ToolContext): voi
   server.registerTool(
     'search_events',
     {
-      description: 'Searches Apple Calendar events by keyword across summary, description, and location.',
+      description:
+        'Searches Apple Calendar events by keyword across summary, description, location, and structuredLocation (title/address).',
       inputSchema: searchEventsSchema,
       annotations: {
         readOnlyHint: true,
@@ -149,7 +177,7 @@ export function registerEventTools(server: McpServer, context: ToolContext): voi
     'create_event',
     {
       description:
-        'Creates a new Apple Calendar event using the allowlisted fields (summary, start, end, allDay, description, location, url).',
+        'Creates a new Apple Calendar event using the allowlisted fields (summary, start, end, allDay, description, location, structuredLocation, url).',
       inputSchema: createEventSchema,
       annotations: {
         readOnlyHint: false,
@@ -168,6 +196,7 @@ export function registerEventTools(server: McpServer, context: ToolContext): voi
           allDay: args.allDay,
           description: args.description,
           location: args.location,
+          structuredLocation: args.structuredLocation,
           url: args.url,
         });
         return {event};
@@ -178,7 +207,7 @@ export function registerEventTools(server: McpServer, context: ToolContext): voi
     'update_event',
     {
       description:
-        'Updates only the provided allowlisted fields (summary, start, end, allDay, description, location, url) on an existing event while preserving all other iCalendar properties.',
+        'Updates only the provided allowlisted fields (summary, start, end, allDay, description, location, structuredLocation, url) on an existing event while preserving all other iCalendar properties. Passing only location clears X-APPLE-STRUCTURED-LOCATION; passing only structuredLocation clears LOCATION; passing location: "" clears both.',
       inputSchema: updateEventSchema,
       annotations: {
         readOnlyHint: false,
@@ -199,6 +228,7 @@ export function registerEventTools(server: McpServer, context: ToolContext): voi
           allDay: args.allDay,
           description: args.description,
           location: args.location,
+          structuredLocation: args.structuredLocation,
           url: args.url,
         });
         return {event};

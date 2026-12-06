@@ -53,6 +53,7 @@ function createMockCalDAVClient(): CalDAVClient {
         allDay: input.allDay ?? false,
         ...(input.description ? {description: input.description} : {}),
         ...(input.location ? {location: input.location} : {}),
+        ...(input.structuredLocation ? {structuredLocation: input.structuredLocation} : {}),
         ...(input.url ? {url: input.url} : {}),
         isRecurring: false,
       };
@@ -164,10 +165,27 @@ describe('MCP server (auth-free InMemoryTransport execution)', () => {
             summary: 'New Event',
             start: '2026-06-11T09:00:00Z',
             end: '2026-06-11T10:00:00Z',
+            structuredLocation: {
+              title: 'Apple Park',
+              address: 'One Apple Park Way',
+              latitude: 37.3346,
+              longitude: -122.009,
+              radius: 100,
+            },
           },
         }),
       );
-      expect(createdPayload.event).toMatchObject({eventId: 'evt-created', summary: 'New Event'});
+      expect(createdPayload.event).toMatchObject({
+        eventId: 'evt-created',
+        summary: 'New Event',
+        structuredLocation: {
+          title: 'Apple Park',
+          address: 'One Apple Park Way',
+          latitude: 37.3346,
+          longitude: -122.009,
+          radius: 100,
+        },
+      });
 
       const updatedPayload = parseTextPayload(
         await client.callTool({
