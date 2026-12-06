@@ -380,14 +380,14 @@ describe('iCalendar parsing, building, and Read-Modify-Write merging', () => {
     ]);
   });
 
-  it('builds X-APPLE-STRUCTURED-LOCATION with RFC 6868 encoding and Apple-native X-TITLE formatting', () => {
+  it('builds X-APPLE-STRUCTURED-LOCATION with RFC 6868 encoding and preserves title verbatim in X-TITLE', () => {
     const withAddressIcs = buildNewEventIcs('evt-sloc-1', {
       summary: 'Visit',
       start: '2026-06-10T09:00:00Z',
       end: '2026-06-10T10:00:00Z',
       location: '札幌市時計台',
       structuredLocation: {
-        title: '札幌市時計台',
+        title: '札幌市時計台\n2階',
         address: '北海道札幌市中央区北1条西2丁目',
         latitude: 43.062571,
         longitude: 141.353495,
@@ -401,11 +401,11 @@ describe('iCalendar parsing, building, and Read-Modify-Write merging', () => {
     expect(unfolded).toContain('X-ADDRESS=北海道札幌市中央区北1条西2丁目');
     expect(unfolded).toContain('X-APPLE-RADIUS=100');
     expect(unfolded).toContain('X-APPLE-REFERENCEFRAME=1');
-    expect(unfolded).toContain('X-TITLE="札幌市時計台^n北海道札幌市中央区北1条西2丁目":geo:43.062571,141.353495');
+    expect(unfolded).toContain('X-TITLE="札幌市時計台^n2階":geo:43.062571,141.353495');
 
     const [parsed] = parseCalendarEventsFromIcs({icsText: withAddressIcs, calendarId: 'home'});
     expect(parsed.structuredLocation).toEqual({
-      title: '札幌市時計台\n北海道札幌市中央区北1条西2丁目',
+      title: '札幌市時計台\n2階',
       address: '北海道札幌市中央区北1条西2丁目',
       latitude: 43.062571,
       longitude: 141.353495,
