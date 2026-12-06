@@ -45,6 +45,14 @@ export interface EditableEventFields {
 }
 
 /**
+ * Read-only representation of an iCalendar VEVENT property not modeled as a typed CalendarEvent field.
+ */
+export interface ICalExtraProperty {
+  readonly value: string;
+  readonly parameters?: Readonly<Record<string, string | readonly string[]>>;
+}
+
+/**
  * Canonical representation of a calendar event returned to MCP tools.
  * Datetimes are normalized to UTC ISO 8601 strings; all-day dates use YYYY-MM-DD.
  */
@@ -62,6 +70,7 @@ export interface CalendarEvent {
   readonly recurrenceRule?: string;
   readonly isRecurring: boolean;
   readonly recurrenceId?: string;
+  readonly extraProperties?: Readonly<Record<string, readonly ICalExtraProperty[]>>;
 }
 
 /**

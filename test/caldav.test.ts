@@ -487,4 +487,54 @@ describe('CalDAVClient HTTP flows', () => {
       status: 412,
     });
   });
+
+  it('extracts non-typed VEVENT properties (including X-* extensions) into extraProperties as read-only metadata', () => {
+    const ics = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'PRODID:-//Apple Inc.//macOS 15.0//EN',
+      'BEGIN:VEVENT',
+      'UID:evt-xprop-1',
+      'DTSTART:20260401T010000Z',
+      'DTEND:20260401T020000Z',
+      'SUMMARY:Lunch at Apple Park',
+      'LOCATION:Apple Park',
+      'STATUS:CONFIRMED',
+      'X-APPLE-STRUCTURED-LOCATION;VALUE=URI;X-ADDRESS=One Apple Park Way\\nCupertino CA 95014;X-APPLE-RADIUS=72;X-TITLE=Apple Park:geo:37.334606,-122.009102',
+      'X-CUSTOM-FLAG:true',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n');
+
+    const events = parseCalendarEventsFromIcs({
+      icsText: ics,
+      calendarId: 'home',
+      expandRecurring: false,
+    });
+
+    expect(events).toHaveLength(1);
+    expect(events[0].location).toBe('Apple Park');
+    expect(events[0].extraProperties).toEqual({
+      STATUS: [
+        {
+          value: 'CONFIRMED',
+        },
+      ],
+      'X-APPLE-STRUCTURED-LOCATION': [
+        {
+          value: 'geo:37.334606,-122.009102',
+          parameters: {
+            'X-ADDRESS': 'One Apple Park Way\nCupertino CA 95014',
+            'X-APPLE-RADIUS': '72',
+            'X-TITLE': 'Apple Park',
+          },
+        },
+      ],
+      'X-CUSTOM-FLAG': [
+        {
+          value: 'true',
+        },
+      ],
+    });
+  });
 });
