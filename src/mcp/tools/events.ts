@@ -53,7 +53,7 @@ const updateEventSchema = z
   .object({
     calendarId: z.string().min(1).describe('Target calendarId from list_calendars.'),
     eventId: z.string().min(1).describe('Event identifier (eventId) to update.'),
-    etag: z.string().min(1).optional().describe('Optional ETag for optimistic concurrency control (If-Match).'),
+    etag: z.string().min(1).describe('Required ETag obtained from get_event or list_events for optimistic concurrency control (If-Match).'),
     summary: editableFieldsShape.summary.optional(),
     start: editableFieldsShape.start.optional(),
     end: editableFieldsShape.end.optional(),
@@ -68,7 +68,7 @@ const deleteEventSchema = z
   .object({
     calendarId: z.string().min(1).describe('Target calendarId from list_calendars.'),
     eventId: z.string().min(1).describe('Event identifier (eventId) to delete.'),
-    etag: z.string().min(1).optional().describe('Optional ETag for optimistic concurrency control (If-Match).'),
+    etag: z.string().min(1).describe('Required ETag obtained from get_event or list_events for optimistic concurrency control (If-Match).'),
   })
   .strict();
 

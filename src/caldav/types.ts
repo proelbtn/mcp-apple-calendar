@@ -84,7 +84,7 @@ export interface CreateEventInput {
 export interface UpdateEventInput extends EditableEventFields {
   readonly calendarId: string;
   readonly eventId: string;
-  readonly etag?: string;
+  readonly etag: string;
 }
 
 /**
@@ -93,7 +93,7 @@ export interface UpdateEventInput extends EditableEventFields {
 export interface DeleteEventInput {
   readonly calendarId: string;
   readonly eventId: string;
-  readonly etag?: string;
+  readonly etag: string;
 }
 
 /**

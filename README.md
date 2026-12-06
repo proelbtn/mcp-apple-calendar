@@ -13,8 +13,8 @@ Apple カレンダー（iCloud CalDAV）を参照・編集するためのリモ�
 | `get_event`      | 参照 | `calendarId`, `eventId`                                                                 | 単一予定の詳細と `etag` を取得します                                                       |
 | `search_events`  | 参照 | `query`, `calendarId?`, `timeMin?`, `timeMax?`, `maxResults?`                           | タイトル・説明・場所を大文字小文字区別なくキーワード検索します                             |
 | `create_event`   | 作成 | `calendarId`, `summary`, `start`, `end`, `allDay?`, `description?`, `location?`, `url?` | 新規予定を作成します（`If-None-Match: *`）                                                 |
-| `update_event`   | 更新 | `calendarId`, `eventId`, `etag?`, および編集可能フィールド                              | 既存予定を `GET` し、指定された許可フィールドのみ差し替えて `If-Match` 付きで `PUT` します |
-| `delete_event`   | 削除 | `calendarId`, `eventId`, `etag?`                                                        | 予定を削除します（`destructiveHint: true`）                                                |
+| `update_event`   | 更新 | `calendarId`, `eventId`, `etag`, および編集可能フィールド                               | 既存予定を `GET` し、指定された許可フィールドのみ差し替えて `If-Match` 付きで `PUT` します |
+| `delete_event`   | 削除 | `calendarId`, `eventId`, `etag`                                                         | 予定を削除します（`destructiveHint: true`）                                                |
 
 ### 編集可能フィールドの制限（安全設計）
 

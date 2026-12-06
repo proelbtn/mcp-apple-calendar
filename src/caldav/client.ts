@@ -15,6 +15,7 @@ import {
   buildCalendarQueryReportXml,
   buildCalendarsPropfindXml,
   buildPrincipalPropfindXml,
+  normalizeStrongEtag,
   parseCalendarHomeHref,
   parseCalendarQueryReport,
   parseCalendars,
@@ -125,6 +126,14 @@ async function mapHttpError(response: Response, action: string): Promise<CalDAVE
     return new CalDAVError('validation_error', `CalDAV ${action} rejected request (${status})${suffix}`, status);
   }
   return new CalDAVError('upstream_error', `CalDAV ${action} failed with status ${status}${suffix}`, status);
+}
+
+function requireStrongEtag(etag: string | undefined): string {
+  const normalized = normalizeStrongEtag(etag);
+  if (normalized === undefined) {
+    throw new CalDAVError('validation_error', 'etag must not be empty');
+  }
+  return normalized;
 }
 
 function sortEventsChronologically(events: CalendarEvent[]): CalendarEvent[] {
@@ -342,13 +351,14 @@ export function createCalDAVClient(options: CreateCalDAVClientOptions): CalDAVCl
         method: 'GET',
         headers: {
           Accept: 'text/calendar',
+          'Accept-Encoding': 'identity',
         },
       },
       'get event',
     );
 
     const icsText = await response.text();
-    const etag = response.headers.get('etag') ?? undefined;
+    const etag = normalizeStrongEtag(response.headers.get('etag'));
     const events = parseCalendarEventsFromIcs({
       icsText,
       calendarId: safeCalendarId,
@@ -429,7 +439,7 @@ export function createCalDAVClient(options: CreateCalDAVClientOptions): CalDAVCl
       'create event',
     );
 
-    const etag = response.headers.get('etag') ?? undefined;
+    const etag = normalizeStrongEtag(response.headers.get('etag'));
     const parsed = parseCalendarEventsFromIcs({
       icsText,
       calendarId: safeCalendarId,
@@ -444,6 +454,7 @@ export function createCalDAVClient(options: CreateCalDAVClientOptions): CalDAVCl
   async function updateEvent(input: UpdateEventInput): Promise<CalendarEvent> {
     const safeCalendarId = validateSafeSegment(input.calendarId, 'calendarId');
     const safeEventId = validateSafeSegment(input.eventId, 'eventId');
+    const matchEtag = requireStrongEtag(input.etag);
 
     const hasEditableField =
       input.summary !== undefined ||
@@ -467,16 +478,16 @@ export function createCalDAVClient(options: CreateCalDAVClientOptions): CalDAVCl
         method: 'GET',
         headers: {
           Accept: 'text/calendar',
+          'Accept-Encoding': 'identity',
         },
       },
       'fetch existing event for update',
     );
 
     const existingIcs = await getResponse.text();
-    const observedEtag = getResponse.headers.get('etag') ?? undefined;
-    const matchEtag = input.etag?.trim() || observedEtag;
+    const observedEtag = normalizeStrongEtag(getResponse.headers.get('etag'));
 
-    if (input.etag !== undefined && observedEtag !== undefined && input.etag.trim() !== observedEtag) {
+    if (observedEtag !== undefined && matchEtag !== observedEtag) {
       throw new CalDAVError('conflict', 'Provided etag does not match current server etag', 412);
     }
 
@@ -492,10 +503,8 @@ export function createCalDAVClient(options: CreateCalDAVClientOptions): CalDAVCl
 
     const putHeaders: Record<string, string> = {
       'Content-Type': 'text/calendar; charset=utf-8',
+      'If-Match': matchEtag,
     };
-    if (matchEtag !== undefined && matchEtag !== '') {
-      putHeaders['If-Match'] = matchEtag;
-    }
 
     const putResponse = await caldavFetch(
       eventUrl,
@@ -507,7 +516,7 @@ export function createCalDAVClient(options: CreateCalDAVClientOptions): CalDAVCl
       'update event',
     );
 
-    const newEtag = putResponse.headers.get('etag') ?? undefined;
+    const newEtag = normalizeStrongEtag(putResponse.headers.get('etag'));
     const parsed = parseCalendarEventsFromIcs({
       icsText: updatedIcs,
       calendarId: safeCalendarId,
@@ -524,19 +533,17 @@ export function createCalDAVClient(options: CreateCalDAVClientOptions): CalDAVCl
   ): Promise<{readonly deleted: true; readonly calendarId: string; readonly eventId: string}> {
     const safeCalendarId = validateSafeSegment(input.calendarId, 'calendarId');
     const safeEventId = validateSafeSegment(input.eventId, 'eventId');
+    const matchEtag = requireStrongEtag(input.etag);
     const homeUrl = await discoverCalendarHomeUrl();
     const eventUrl = buildEventResourceUrl(homeUrl, safeCalendarId, safeEventId);
-
-    const headers: Record<string, string> = {};
-    if (input.etag !== undefined && input.etag.trim() !== '') {
-      headers['If-Match'] = input.etag.trim();
-    }
 
     await caldavFetch(
       eventUrl,
       {
         method: 'DELETE',
-        headers,
+        headers: {
+          'If-Match': matchEtag,
+        },
       },
       'delete event',
     );
