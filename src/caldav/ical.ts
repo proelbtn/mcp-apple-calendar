@@ -122,7 +122,6 @@ function extractStructuredLocation(component: ICAL.Component): StructuredLocatio
   const jcalProp = prop.toJSON() as [string, Record<string, string | string[]>, ...unknown[]];
   const rawParams = jcalProp[1] ?? {};
   const title = getCaseInsensitiveParam(rawParams, 'x-title');
-  const address = getCaseInsensitiveParam(rawParams, 'x-address');
   const rawRadius = getCaseInsensitiveParam(rawParams, 'x-apple-radius');
   let radius: number | undefined;
   if (rawRadius !== undefined) {
@@ -134,7 +133,6 @@ function extractStructuredLocation(component: ICAL.Component): StructuredLocatio
 
   return {
     ...(title !== undefined ? {title} : {}),
-    ...(address !== undefined ? {address} : {}),
     latitude,
     longitude,
     ...(radius !== undefined ? {radius} : {}),
@@ -513,15 +511,7 @@ function buildStructuredLocationProperty(component: ICAL.Component, input: Struc
     throw new CalDAVError('validation_error', 'structuredLocation.radius must be a non-negative finite number');
   }
 
-  const trimmedAddress = input.address?.trim();
-  if (input.address !== undefined && trimmedAddress === '') {
-    throw new CalDAVError('validation_error', 'structuredLocation.address must not be empty when provided');
-  }
-
   const params: Record<string, string> = {};
-  if (trimmedAddress !== undefined) {
-    params['x-address'] = trimmedAddress;
-  }
   if (input.radius !== undefined) {
     params['x-apple-radius'] = String(input.radius);
   }

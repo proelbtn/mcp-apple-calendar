@@ -35,7 +35,6 @@ export interface AppleCalendar {
  */
 export interface StructuredLocationInput {
   readonly title: string;
-  readonly address?: string;
   readonly latitude: number;
   readonly longitude: number;
   readonly radius?: number;
@@ -46,7 +45,6 @@ export interface StructuredLocationInput {
  */
 export interface StructuredLocation {
   readonly title?: string;
-  readonly address?: string;
   readonly latitude: number;
   readonly longitude: number;
   readonly radius?: number;

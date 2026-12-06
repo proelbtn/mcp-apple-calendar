@@ -403,13 +403,7 @@ export function createCalDAVClient(options: CreateCalDAVClientOptions): CalDAVCl
     );
 
     const matched = perCalendar.flat().filter((event) => {
-      const haystack = [
-        event.summary,
-        event.description ?? '',
-        event.location ?? '',
-        event.structuredLocation?.title ?? '',
-        event.structuredLocation?.address ?? '',
-      ]
+      const haystack = [event.summary, event.description ?? '', event.location ?? '', event.structuredLocation?.title ?? '']
         .join('\n')
         .toLowerCase();
       return haystack.includes(query);
