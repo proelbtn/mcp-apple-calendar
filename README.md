@@ -200,7 +200,7 @@ Cloudflare の **Workers Builds（GitHub App 連携）** を使うと、GitHub A
    出力された `uuid`（`<REPO_CONNECTION_UUID>`）を控えます。
 
 3. **ビルドトリガー（`builds triggers`）を作成**:
-   `wrangler.jsonc` に個人設定（`routes` や `ACCESS_*`）を書かない運用のため、デプロイコマンドには `--keep-vars` を付けて Worker 側の環境変数（4.3 で設定した値）を保持するか、次の手順 4 のようにトリガー変数として渡します。
+   `wrangler.jsonc` に個人設定（`routes` や `ACCESS_*`）を書かない運用のため、`--deploy-command` で `--domain` と `--var` を使ってビルド時変数を Worker 実行時 `env` へ渡します。
 
    ```bash
    npx cf builds triggers create \
@@ -210,14 +210,13 @@ Cloudflare の **Workers Builds（GitHub App 連携）** を使うと、GitHub A
      --trigger-name "Deploy main" \
      --branch-includes main \
      --build-command "npm ci && npm run typecheck && npm test" \
-     --deploy-command "npx wrangler deploy --keep-vars"
+     --deploy-command 'npx wrangler deploy --domain "$CUSTOM_DOMAIN" --var "ACCESS_TEAM_DOMAIN:$ACCESS_TEAM_DOMAIN" --var "ACCESS_POLICY_AUD:$ACCESS_POLICY_AUD" --var "ALLOWED_EMAILS:$ALLOWED_EMAILS"'
    ```
 
-   > **注意（`--keep-vars` について）**:
-   > `wrangler deploy` はデフォルトで `wrangler.jsonc` に書かれていない環境変数を削除します。`ACCESS_TEAM_DOMAIN` 等をリポジトリにコミットせず Cloudflare 側に持たせる場合は、必ず `--keep-vars` を付けるか、以下の手順 4 で `--var` 経由で注入してください（Secret は `--keep-vars` の有無にかかわらず削除されません）。
+   出力された `trigger_uuid`（`<TRIGGER_UUID>`）を控えます。
 
-4. **（任意）トリガー側でドメインや Access 変数も宣言的に管理したい場合**:
-   `cf builds triggers environment-variables upsert` を使うと、ビルド・デプロイ時に使う変数を Cloudflare 側に保存できます:
+4. **トリガーにビルド時変数（ドメイン・Access 設定）を登録**:
+   Workers Builds の **Build variables** はビルド／デプロイ時のシェル環境変数としてのみ参照されるため、ここで登録した値を手順 3 の `--deploy-command`（`--domain` / `--var`）経由で Worker 実行時 `env` に反映します。
 
    ```bash
    npx cf builds triggers environment-variables upsert "<TRIGGER_UUID>" \
@@ -229,12 +228,8 @@ Cloudflare の **Workers Builds（GitHub App 連携）** を使うと、GitHub A
      }'
    ```
 
-   そのうえでトリガーの `--deploy-command` を以下のように更新すると、毎回の自動デプロイでドメインと変数が確実に同期されます:
-
-   ```bash
-   npx cf builds triggers update "<TRIGGER_UUID>" \
-     --deploy-command 'npx wrangler deploy --domain "$CUSTOM_DOMAIN" --var "ACCESS_TEAM_DOMAIN:$ACCESS_TEAM_DOMAIN" --var "ACCESS_POLICY_AUD:$ACCESS_POLICY_AUD" --var "ALLOWED_EMAILS:$ALLOWED_EMAILS"'
-   ```
+   > **注意**:
+   > `APPLE_ID` と `APPLE_APP_SPECIFIC_PASSWORD` は `--var` で渡さず、4.2 で登録した **Runtime Secret** のまま維持してください（Secret は `wrangler deploy` を実行しても削除されません）。また、`ACCESS_TEAM_DOMAIN` は必ず `https://<your-team>.cloudflareaccess.com` の形式で指定してください。
 
 5. **プレビュー URL 対策と動作確認**:
    - `wrangler.jsonc` で `workers_dev: false` と `preview_urls: false` を指定しているため、Access 未保護の URL は生成されません。
