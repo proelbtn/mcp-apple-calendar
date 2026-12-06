@@ -1,6 +1,7 @@
-import {describe, expect, it} from 'vitest';
+import {describe, expect, it, vi} from 'vitest';
 import {verifyCloudflareAccessRequest} from '../src/auth/access.js';
 import {handleFetch} from '../src/index.js';
+import {createConsoleAuditLogger} from '../src/observability/audit.js';
 import type {Env} from '../src/types.js';
 
 const mockCtx = {} as ExecutionContext;
@@ -87,5 +88,66 @@ describe('Worker fetch handler routing and credential checks', () => {
       error: 'Server Misconfiguration',
       reason: 'misconfigured_apple_credentials',
     });
+  });
+});
+
+describe('Console audit logger', () => {
+  it('emits readable message field and routes to console log/warn/error by status', () => {
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const logger = createConsoleAuditLogger();
+      logger.log({
+        event: 'mcp.request',
+        requestId: 'req-1',
+        userEmail: 'user@example.com',
+        method: 'POST',
+        path: '/mcp',
+        status: 200,
+        durationMs: 12,
+      });
+      logger.log({
+        event: 'auth.denied',
+        requestId: 'req-2',
+        method: 'GET',
+        path: '/mcp',
+        status: 'denied',
+        reason: 'missing_access_jwt',
+        durationMs: 1,
+      });
+      logger.log({
+        event: 'mcp.tool_call',
+        requestId: 'req-3',
+        userEmail: 'user@example.com',
+        toolName: 'update_event',
+        status: 'error',
+        reason: 'conflict: 412',
+        durationMs: 45,
+      });
+
+      expect(logSpy).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(logSpy.mock.calls[0][0] as string)).toMatchObject({
+        type: 'audit',
+        message: 'mcp.request POST /mcp 200 user@example.com (12ms)',
+      });
+
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(warnSpy.mock.calls[0][0] as string)).toMatchObject({
+        type: 'audit',
+        message: 'auth.denied GET /mcp denied (1ms): missing_access_jwt',
+      });
+
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(errorSpy.mock.calls[0][0] as string)).toMatchObject({
+        type: 'audit',
+        message: 'mcp.tool_call update_event error user@example.com (45ms): conflict: 412',
+      });
+    } finally {
+      logSpy.mockRestore();
+      warnSpy.mockRestore();
+      errorSpy.mockRestore();
+    }
   });
 });

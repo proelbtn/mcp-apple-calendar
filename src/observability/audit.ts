@@ -27,7 +27,32 @@ export interface AuditLogger {
 }
 
 /**
- * Creates an AuditLogger that writes single-line JSON records to console.log
+ * Formats a concise human-readable summary for Workers Logs list views.
+ */
+export function formatAuditMessage(entry: AuditLogEntry): string {
+  const parts: string[] = [entry.event];
+
+  if (entry.toolName !== undefined) {
+    parts.push(entry.toolName);
+  } else if (entry.method !== undefined && entry.path !== undefined) {
+    parts.push(`${entry.method} ${entry.path}`);
+  }
+
+  parts.push(String(entry.status));
+
+  if (entry.userEmail !== undefined) {
+    parts.push(entry.userEmail);
+  }
+  if (entry.durationMs !== undefined) {
+    parts.push(`(${entry.durationMs}ms)`);
+  }
+
+  const base = parts.join(' ');
+  return entry.reason !== undefined ? `${base}: ${entry.reason}` : base;
+}
+
+/**
+ * Creates an AuditLogger that writes single-line JSON records to console
  * for ingestion by Cloudflare Workers Logs.
  */
 export function createConsoleAuditLogger(): AuditLogger {
@@ -36,9 +61,18 @@ export function createConsoleAuditLogger(): AuditLogger {
       const record = {
         type: 'audit',
         timestamp: new Date().toISOString(),
+        message: formatAuditMessage(entry),
         ...entry,
       };
-      console.log(JSON.stringify(record));
+      const line = JSON.stringify(record);
+
+      if (entry.status === 'error' || (typeof entry.status === 'number' && entry.status >= 500)) {
+        console.error(line);
+      } else if (entry.status === 'denied' || (typeof entry.status === 'number' && entry.status >= 400)) {
+        console.warn(line);
+      } else {
+        console.log(line);
+      }
     },
   };
 }
