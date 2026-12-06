@@ -73,21 +73,9 @@ function getRecurrenceRuleString(component: ICAL.Component): string | undefined 
   return val !== null && val !== undefined ? String(val) : undefined;
 }
 
-const TYPED_VEVENT_PROPERTIES = new Set([
-  'UID',
-  'SUMMARY',
-  'DTSTART',
-  'DTEND',
-  'DESCRIPTION',
-  'LOCATION',
-  'URL',
-  'RRULE',
-  'RECURRENCE-ID',
-]);
+const TYPED_VEVENT_PROPERTIES = new Set(['UID', 'SUMMARY', 'DTSTART', 'DTEND', 'DESCRIPTION', 'LOCATION', 'URL', 'RRULE', 'RECURRENCE-ID']);
 
-function extractExtraProperties(
-  component: ICAL.Component,
-): Readonly<Record<string, readonly ICalExtraProperty[]>> | undefined {
+function extractExtraProperties(component: ICAL.Component): Readonly<Record<string, readonly ICalExtraProperty[]>> | undefined {
   const result: Record<string, ICalExtraProperty[]> = {};
 
   for (const prop of component.getAllProperties()) {
