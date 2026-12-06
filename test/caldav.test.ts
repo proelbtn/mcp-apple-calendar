@@ -312,6 +312,64 @@ describe('iCalendar parsing, building, and Read-Modify-Write merging', () => {
     expect(updatedIcs).toContain('BEGIN:VALARM');
     expect(updatedIcs).toContain('DTSTART:20260610T090000Z');
   });
+
+  it('deserializes and roundtrips RFC 6868 parameters (X-APPLE-STRUCTURED-LOCATION, ATTENDEE CN, multi-value) on update', () => {
+    const existingIcs = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'PRODID:-//Apple Inc.//macOS 15.0//EN',
+      'BEGIN:VEVENT',
+      'UID:evt-structured-1',
+      'DTSTAMP:20260601T000000Z',
+      'DTSTART:20260610T090000Z',
+      'DTEND:20260610T100000Z',
+      'SUMMARY:Meeting',
+      'LOCATION:札幌市時計台',
+      'ATTENDEE;CN=George Herman ^\'Babe^\' Ruth;DELEGATED-TO="mailto:a^\',^\'b@example.com","mailto:c@example.com":mailto:babe@example.com',
+      'X-APPLE-STRUCTURED-LOCATION;VALUE=URI;X-ADDRESS=1-1-1 Example\\nFloor 2;X-APPLE-RADIUS=100;X-APPLE-REFERENCEFRAME=1;X-TITLE="札幌市時計台^n北海道札幌市中央区北1条西2丁目":geo:43.062571,141.353495',
+      'SEQUENCE:1',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n');
+
+    const updatedIcs = mergeUpdateEventIcs(existingIcs, {
+      location: '大通公園',
+    });
+
+    const unfoldedUpdatedIcs = updatedIcs.replace(/\r\n[ \t]|\n[ \t]/g, '');
+    expect(unfoldedUpdatedIcs).toContain('LOCATION:大通公園');
+    expect(unfoldedUpdatedIcs).toContain('X-TITLE="札幌市時計台^n北海道札幌市中央区北1条西2丁目"');
+    expect(unfoldedUpdatedIcs).toContain('X-ADDRESS=1-1-1 Example\\nFloor 2');
+    expect(unfoldedUpdatedIcs).not.toContain('^^n');
+
+    const [parsed] = parseCalendarEventsFromIcs({
+      icsText: updatedIcs,
+      calendarId: 'cal-1',
+      etag: '"etag-2"',
+    });
+
+    expect(parsed.location).toBe('大通公園');
+    expect(parsed.extraProperties?.ATTENDEE).toEqual([
+      {
+        value: 'mailto:babe@example.com',
+        parameters: {
+          CN: 'George Herman "Babe" Ruth',
+          'DELEGATED-TO': ['mailto:a","b@example.com', 'mailto:c@example.com'],
+        },
+      },
+    ]);
+    expect(parsed.extraProperties?.['X-APPLE-STRUCTURED-LOCATION']).toEqual([
+      {
+        value: 'geo:43.062571,141.353495',
+        parameters: {
+          'X-ADDRESS': '1-1-1 Example\\nFloor 2',
+          'X-APPLE-RADIUS': '100',
+          'X-APPLE-REFERENCEFRAME': '1',
+          'X-TITLE': '札幌市時計台\n北海道札幌市中央区北1条西2丁目',
+        },
+      },
+    ]);
+  });
 });
 
 describe('CalDAVClient HTTP flows', () => {
@@ -501,7 +559,7 @@ describe('CalDAVClient HTTP flows', () => {
       'SUMMARY:Lunch at Apple Park',
       'LOCATION:Apple Park',
       'STATUS:CONFIRMED',
-      'X-APPLE-STRUCTURED-LOCATION;VALUE=URI;X-ADDRESS=One Apple Park Way\\nCupertino CA 95014;X-APPLE-RADIUS=72;X-TITLE=Apple Park:geo:37.334606,-122.009102',
+      'X-APPLE-STRUCTURED-LOCATION;VALUE=URI;X-ADDRESS="One Apple Park Way^nCupertino CA 95014";X-APPLE-RADIUS=72;X-TITLE=Apple Park:geo:37.334606,-122.009102',
       'X-CUSTOM-FLAG:true',
       'END:VEVENT',
       'END:VCALENDAR',

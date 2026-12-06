@@ -1,8 +1,13 @@
 import ICAL from 'ical.js';
+import {Rfc6868ParseError, deserializeContentLine, serializeContentLine, unfoldIcsLines, type IcsParameterValue} from './rfc6868.js';
 import {CalDAVError, type CalendarEvent, type EditableEventFields, type ICalExtraProperty} from './types.js';
 
 const MAX_RECURRENCE_OCCURRENCES = 500;
 const DATE_ONLY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+const IDENTIFIER_REGEX = /^[A-Za-z0-9-]+$/;
+
+type JcalProperty = [string, Record<string, string | string[]>, string, ...unknown[]];
+type JcalComponent = [string, JcalProperty[], JcalComponent[]];
 
 /**
  * Options for parsing calendar events from raw iCalendar text.
@@ -146,9 +151,134 @@ function buildCalendarEventRecord(
   };
 }
 
+function deserializeIcsToJcal(icsText: string): JcalComponent {
+  const lines = unfoldIcsLines(icsText);
+  const stack: JcalComponent[] = [];
+  const roots: JcalComponent[] = [];
+
+  for (const rawLine of lines) {
+    const parsed = deserializeContentLine(rawLine);
+    if (parsed.name === 'BEGIN') {
+      const compToken = parsed.value.trim();
+      if (parsed.group !== undefined || Object.keys(parsed.parameters).length > 0 || !IDENTIFIER_REGEX.test(compToken)) {
+        throw new Rfc6868ParseError(`Invalid BEGIN line "${rawLine}"`);
+      }
+      const comp: JcalComponent = [compToken.toLowerCase(), [], []];
+      if (stack.length === 0) {
+        roots.push(comp);
+      } else {
+        stack[stack.length - 1][2].push(comp);
+      }
+      stack.push(comp);
+      continue;
+    }
+
+    if (parsed.name === 'END') {
+      const compToken = parsed.value.trim().toLowerCase();
+      if (parsed.group !== undefined || Object.keys(parsed.parameters).length > 0) {
+        throw new Rfc6868ParseError(`Invalid END line "${rawLine}"`);
+      }
+      const openComp = stack.pop();
+      if (openComp === undefined || openComp[0] !== compToken) {
+        throw new Rfc6868ParseError(`Mismatched END:${parsed.value}`);
+      }
+      continue;
+    }
+
+    if (stack.length === 0) {
+      throw new Rfc6868ParseError(`Property "${parsed.name}" appeared outside a component`);
+    }
+
+    const rawValueType = parsed.parameters.VALUE;
+    let valueParamSegment = '';
+    if (rawValueType !== undefined) {
+      if (typeof rawValueType !== 'string' || !IDENTIFIER_REGEX.test(rawValueType)) {
+        throw new Rfc6868ParseError(`Invalid VALUE parameter in "${parsed.name}"`);
+      }
+      valueParamSegment = `;VALUE=${rawValueType.toUpperCase()}`;
+    }
+
+    const jcalProp = ICAL.parse.property(`${parsed.name}${valueParamSegment}:${parsed.value}`) as JcalProperty;
+    const jcalParams: Record<string, string | string[]> = {};
+    if (parsed.group !== undefined) {
+      jcalParams.group = parsed.group.toLowerCase();
+    }
+    for (const [paramKey, paramVal] of Object.entries(parsed.parameters)) {
+      if (paramKey === 'VALUE') {
+        continue;
+      }
+      jcalParams[paramKey.toLowerCase()] = typeof paramVal === 'string' ? paramVal : [...paramVal];
+    }
+    jcalProp[1] = jcalParams;
+    stack[stack.length - 1][1].push(jcalProp);
+  }
+
+  if (stack.length > 0) {
+    throw new Rfc6868ParseError(`Unclosed component "${stack[stack.length - 1][0].toUpperCase()}"`);
+  }
+  if (roots.length !== 1 || roots[0][0] !== 'vcalendar') {
+    throw new Rfc6868ParseError('Expected a single root VCALENDAR component');
+  }
+
+  return roots[0];
+}
+
+function serializeJcalComponent(component: JcalComponent): string {
+  const compName = component[0].toUpperCase();
+  const lines: string[] = [`BEGIN:${compName}`];
+
+  for (const prop of component[1]) {
+    const [propNameLower, rawParams, valueType, ...values] = prop;
+    const bareProp: JcalProperty = prop.length === 3 ? [propNameLower, {}, valueType] : [propNameLower, {}, valueType, ...values];
+    const bareLine = ICAL.stringify.property(bareProp, ICAL.design.defaultSet, true);
+    const colonIndex = bareLine.indexOf(':');
+    const head = colonIndex === -1 ? bareLine : bareLine.slice(0, colonIndex);
+    const serializedValue = colonIndex === -1 ? '' : bareLine.slice(colonIndex + 1);
+
+    const valueMarkerIndex = head.indexOf(';VALUE=');
+    const emittedValueType = valueMarkerIndex === -1 ? undefined : head.slice(valueMarkerIndex + 7);
+
+    let group: string | undefined;
+    const parameters: Record<string, IcsParameterValue> = {};
+    if (emittedValueType !== undefined && !('value' in rawParams) && !('VALUE' in rawParams)) {
+      parameters.VALUE = emittedValueType;
+    }
+
+    for (const [rawKey, rawVal] of Object.entries(rawParams ?? {})) {
+      if (rawKey.toLowerCase() === 'group') {
+        if (typeof rawVal === 'string' && rawVal !== '') {
+          group = rawVal;
+        }
+        continue;
+      }
+      parameters[rawKey.toUpperCase()] = rawVal;
+    }
+
+    lines.push(
+      serializeContentLine({
+        ...(group !== undefined ? {group} : {}),
+        name: propNameLower.toUpperCase(),
+        parameters,
+        value: serializedValue,
+      }),
+    );
+  }
+
+  for (const subcomp of component[2] ?? []) {
+    lines.push(serializeJcalComponent(subcomp));
+  }
+
+  lines.push(`END:${compName}`);
+  return lines.join('\r\n');
+}
+
+function serializeVCalendarComponent(vcalendar: ICAL.Component): string {
+  return serializeJcalComponent(vcalendar.toJSON() as JcalComponent);
+}
+
 function parseVCalendarComponent(icsText: string, errorPrefix: string): ICAL.Component {
   try {
-    const jcalData = ICAL.parse(icsText) as string | unknown[];
+    const jcalData = deserializeIcsToJcal(icsText);
     const vcalendar = new ICAL.Component(jcalData);
     registerVTimezones(vcalendar);
     return vcalendar;
@@ -352,7 +482,7 @@ export function buildNewEventIcs(
   applyOptionalStringProp(vevent, 'url', fields.url);
 
   vcalendar.addSubcomponent(vevent);
-  return vcalendar.toString();
+  return serializeVCalendarComponent(vcalendar);
 }
 
 /**
@@ -424,5 +554,5 @@ export function mergeUpdateEventIcs(existingIcs: string, fields: EditableEventFi
   const nextSeq = Number.isFinite(currentSeq) ? currentSeq + 1 : 1;
   targetComp.updatePropertyWithValue('sequence', nextSeq);
 
-  return vcalendar.toString();
+  return serializeVCalendarComponent(vcalendar);
 }
