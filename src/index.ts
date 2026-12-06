@@ -31,8 +31,6 @@ export async function handleFetch(request: Request, env: Env, _ctx: ExecutionCon
   if (!authResult.ok) {
     auditLogger.log({
       event: 'auth.denied',
-      method: request.method,
-      path: url.pathname,
       status: 'denied',
       reason: authResult.reason,
     });
@@ -43,8 +41,6 @@ export async function handleFetch(request: Request, env: Env, _ctx: ExecutionCon
   auditLogger.log({
     event: user.authMode === 'local-bypass' ? 'auth.bypass' : 'auth.success',
     userEmail: user.email,
-    method: request.method,
-    path: url.pathname,
     status: 'ok',
   });
 
@@ -54,8 +50,6 @@ export async function handleFetch(request: Request, env: Env, _ctx: ExecutionCon
     auditLogger.log({
       event: 'mcp.request',
       userEmail: user.email,
-      method: request.method,
-      path: url.pathname,
       status: 'error',
       reason: 'misconfigured_apple_credentials',
     });
@@ -85,8 +79,6 @@ export async function handleFetch(request: Request, env: Env, _ctx: ExecutionCon
     auditLogger.log({
       event: 'mcp.request',
       userEmail: user.email,
-      method: request.method,
-      path: url.pathname,
       status: response.status,
     });
 
@@ -95,8 +87,6 @@ export async function handleFetch(request: Request, env: Env, _ctx: ExecutionCon
     auditLogger.log({
       event: 'mcp.request',
       userEmail: user.email,
-      method: request.method,
-      path: url.pathname,
       status: 'error',
       reason: error instanceof Error ? error.message : 'unknown_error',
     });

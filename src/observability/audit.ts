@@ -10,8 +10,6 @@ export type AuditEventType = 'auth.success' | 'auth.bypass' | 'auth.denied' | 'm
 export interface AuditLogEntry {
   readonly event: AuditEventType;
   readonly userEmail?: string;
-  readonly method?: string;
-  readonly path?: string;
   readonly toolName?: string;
   readonly status: 'ok' | 'denied' | 'error' | number;
   readonly reason?: string;

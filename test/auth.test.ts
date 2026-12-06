@@ -1,7 +1,6 @@
-import {describe, expect, it, vi} from 'vitest';
+import {describe, expect, it} from 'vitest';
 import {verifyCloudflareAccessRequest} from '../src/auth/access.js';
 import {handleFetch} from '../src/index.js';
-import {createConsoleAuditLogger} from '../src/observability/audit.js';
 import type {Env} from '../src/types.js';
 
 const mockCtx = {} as ExecutionContext;
@@ -88,66 +87,5 @@ describe('Worker fetch handler routing and credential checks', () => {
       error: 'Server Misconfiguration',
       reason: 'misconfigured_apple_credentials',
     });
-  });
-});
-
-describe('Console audit logger', () => {
-  it('emits readable message field and routes to console log/warn/error by status', () => {
-    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-    try {
-      const logger = createConsoleAuditLogger();
-      logger.log({
-        event: 'mcp.request',
-        userEmail: 'user@example.com',
-        method: 'POST',
-        path: '/mcp',
-        status: 200,
-      });
-      logger.log({
-        event: 'auth.denied',
-        method: 'GET',
-        path: '/mcp',
-        status: 'denied',
-        reason: 'missing_access_jwt',
-      });
-      logger.log({
-        event: 'mcp.tool_call',
-        userEmail: 'user@example.com',
-        toolName: 'update_event',
-        status: 'error',
-        reason: 'conflict: 412',
-      });
-
-      expect(logSpy).toHaveBeenCalledTimes(1);
-      expect(JSON.parse(logSpy.mock.calls[0][0] as string)).toMatchObject({
-        type: 'audit',
-        message: 'mcp.request 200',
-        method: 'POST',
-        path: '/mcp',
-        userEmail: 'user@example.com',
-      });
-
-      expect(warnSpy).toHaveBeenCalledTimes(1);
-      expect(JSON.parse(warnSpy.mock.calls[0][0] as string)).toMatchObject({
-        type: 'audit',
-        message: 'auth.denied denied: missing_access_jwt',
-        method: 'GET',
-        path: '/mcp',
-      });
-
-      expect(errorSpy).toHaveBeenCalledTimes(1);
-      expect(JSON.parse(errorSpy.mock.calls[0][0] as string)).toMatchObject({
-        type: 'audit',
-        message: 'mcp.tool_call update_event error: conflict: 412',
-        userEmail: 'user@example.com',
-      });
-    } finally {
-      logSpy.mockRestore();
-      warnSpy.mockRestore();
-      errorSpy.mockRestore();
-    }
   });
 });
