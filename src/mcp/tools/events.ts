@@ -1,0 +1,229 @@
+import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
+import {z} from 'zod';
+import {executeToolWithAudit, type ToolContext} from './calendars.js';
+
+const UTC_DATETIME_HINT =
+  'ISO 8601 UTC date-time string (e.g. "2026-06-01T09:00:00Z"). For all-day events, use "YYYY-MM-DD" (end date is exclusive per RFC 5545).';
+
+const editableFieldsShape = {
+  summary: z.string().min(1).describe('Title of the event.'),
+  start: z.string().min(1).describe(`Start time. ${UTC_DATETIME_HINT}`),
+  end: z.string().min(1).describe(`End time. ${UTC_DATETIME_HINT}`),
+  allDay: z.boolean().optional().describe('Set true for an all-day event using YYYY-MM-DD start and exclusive YYYY-MM-DD end.'),
+  description: z.string().optional().describe('Event description.'),
+  location: z.string().optional().describe('Event location.'),
+  url: z.string().optional().describe('Associated URL.'),
+};
+
+const listEventsSchema = z
+  .object({
+    calendarId: z.string().min(1).optional().describe('Target calendarId from list_calendars. Omit to query across all calendars.'),
+    timeMin: z.string().min(1).describe('Inclusive lower bound in ISO 8601 UTC format (e.g. "2026-06-01T00:00:00Z").'),
+    timeMax: z.string().min(1).describe('Exclusive upper bound in ISO 8601 UTC format (e.g. "2026-06-30T23:59:59Z").'),
+    expandRecurring: z.boolean().optional().describe('Expand recurring RRULE events within the requested range (default: true).'),
+    maxResults: z.number().int().min(1).max(500).optional().describe('Maximum number of events to return (default: 100, max: 500).'),
+  })
+  .strict();
+
+const getEventSchema = z
+  .object({
+    calendarId: z.string().min(1).describe('Target calendarId from list_calendars.'),
+    eventId: z.string().min(1).describe('Event identifier (eventId).'),
+  })
+  .strict();
+
+const searchEventsSchema = z
+  .object({
+    query: z.string().min(1).describe('Case-insensitive keyword matched against summary, description, and location.'),
+    calendarId: z.string().min(1).optional().describe('Target calendarId from list_calendars. Omit to search across all calendars.'),
+    timeMin: z.string().min(1).optional().describe('Optional lower bound in ISO 8601 UTC format (must be paired with timeMax).'),
+    timeMax: z.string().min(1).optional().describe('Optional upper bound in ISO 8601 UTC format (must be paired with timeMin).'),
+    maxResults: z.number().int().min(1).max(500).optional().describe('Maximum number of events to return (default: 100, max: 500).'),
+  })
+  .strict();
+
+const createEventSchema = z
+  .object({
+    calendarId: z.string().min(1).describe('Target calendarId from list_calendars.'),
+    ...editableFieldsShape,
+  })
+  .strict();
+
+const updateEventSchema = z
+  .object({
+    calendarId: z.string().min(1).describe('Target calendarId from list_calendars.'),
+    eventId: z.string().min(1).describe('Event identifier (eventId) to update.'),
+    etag: z.string().min(1).optional().describe('Optional ETag for optimistic concurrency control (If-Match).'),
+    summary: editableFieldsShape.summary.optional(),
+    start: editableFieldsShape.start.optional(),
+    end: editableFieldsShape.end.optional(),
+    allDay: editableFieldsShape.allDay,
+    description: z.string().optional().describe('Event description. Pass "" to clear or omit to leave unchanged.'),
+    location: z.string().optional().describe('Event location. Pass "" to clear or omit to leave unchanged.'),
+    url: z.string().optional().describe('Associated URL. Pass "" to clear or omit to leave unchanged.'),
+  })
+  .strict();
+
+const deleteEventSchema = z
+  .object({
+    calendarId: z.string().min(1).describe('Target calendarId from list_calendars.'),
+    eventId: z.string().min(1).describe('Event identifier (eventId) to delete.'),
+    etag: z.string().min(1).optional().describe('Optional ETag for optimistic concurrency control (If-Match).'),
+  })
+  .strict();
+
+/**
+ * Registers event query and mutation tools on the MCP server.
+ */
+export function registerEventTools(server: McpServer, context: ToolContext): void {
+  server.registerTool(
+    'list_events',
+    {
+      description: 'Lists Apple Calendar events within a UTC time range, optionally expanding recurring events.',
+      inputSchema: listEventsSchema,
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+    },
+    async (args) =>
+      executeToolWithAudit('list_events', context, async () => {
+        const events = await context.caldavClient.listEvents({
+          calendarId: args.calendarId,
+          timeMin: args.timeMin,
+          timeMax: args.timeMax,
+          expandRecurring: args.expandRecurring,
+          maxResults: args.maxResults,
+        });
+        return {events};
+      }),
+  );
+
+  server.registerTool(
+    'get_event',
+    {
+      description: 'Retrieves full details and ETag for a single Apple Calendar event.',
+      inputSchema: getEventSchema,
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+    },
+    async (args) =>
+      executeToolWithAudit('get_event', context, async () => {
+        const event = await context.caldavClient.getEvent(args.calendarId, args.eventId);
+        return {event};
+      }),
+  );
+
+  server.registerTool(
+    'search_events',
+    {
+      description: 'Searches Apple Calendar events by keyword across summary, description, and location.',
+      inputSchema: searchEventsSchema,
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+    },
+    async (args) =>
+      executeToolWithAudit('search_events', context, async () => {
+        const events = await context.caldavClient.searchEvents({
+          query: args.query,
+          calendarId: args.calendarId,
+          timeMin: args.timeMin,
+          timeMax: args.timeMax,
+          maxResults: args.maxResults,
+        });
+        return {events};
+      }),
+  );
+
+  server.registerTool(
+    'create_event',
+    {
+      description:
+        'Creates a new Apple Calendar event using the allowlisted fields (summary, start, end, allDay, description, location, url).',
+      inputSchema: createEventSchema,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    async (args) =>
+      executeToolWithAudit('create_event', context, async () => {
+        const event = await context.caldavClient.createEvent({
+          calendarId: args.calendarId,
+          summary: args.summary,
+          start: args.start,
+          end: args.end,
+          allDay: args.allDay,
+          description: args.description,
+          location: args.location,
+          url: args.url,
+        });
+        return {event};
+      }),
+  );
+
+  server.registerTool(
+    'update_event',
+    {
+      description:
+        'Updates only the provided allowlisted fields (summary, start, end, allDay, description, location, url) on an existing event while preserving all other iCalendar properties.',
+      inputSchema: updateEventSchema,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+    },
+    async (args) =>
+      executeToolWithAudit('update_event', context, async () => {
+        const event = await context.caldavClient.updateEvent({
+          calendarId: args.calendarId,
+          eventId: args.eventId,
+          etag: args.etag,
+          summary: args.summary,
+          start: args.start,
+          end: args.end,
+          allDay: args.allDay,
+          description: args.description,
+          location: args.location,
+          url: args.url,
+        });
+        return {event};
+      }),
+  );
+
+  server.registerTool(
+    'delete_event',
+    {
+      description: 'Permanently deletes an Apple Calendar event.',
+      inputSchema: deleteEventSchema,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+    },
+    async (args) =>
+      executeToolWithAudit('delete_event', context, async () => {
+        return context.caldavClient.deleteEvent({
+          calendarId: args.calendarId,
+          eventId: args.eventId,
+          etag: args.etag,
+        });
+      }),
+  );
+}

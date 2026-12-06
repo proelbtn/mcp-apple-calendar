@@ -1,0 +1,490 @@
+import {describe, expect, it} from 'vitest';
+import {createCalDAVClient} from '../src/caldav/client.js';
+import {buildNewEventIcs, mergeUpdateEventIcs, parseCalendarEventsFromIcs} from '../src/caldav/ical.js';
+import {CalDAVError} from '../src/caldav/types.js';
+import {parseCalendarHomeHref, parseCalendarQueryReport, parseCalendars, parsePrincipalHref} from '../src/caldav/xml.js';
+
+const CALENDAR_HOME_URL = 'https://p01-caldav.icloud.com/123456789/calendars/';
+
+describe('CalDAV XML parsers', () => {
+  it('parses principal and calendar-home-set hrefs', () => {
+    const principalXml = `<?xml version="1.0" encoding="utf-8"?>
+      <multistatus xmlns="DAV:">
+        <response>
+          <href>/</href>
+          <propstat>
+            <prop>
+              <current-user-principal>
+                <href>/123456789/principal/</href>
+              </current-user-principal>
+            </prop>
+            <status>HTTP/1.1 200 OK</status>
+          </propstat>
+        </response>
+      </multistatus>`;
+
+    const homeXml = `<?xml version="1.0" encoding="utf-8"?>
+      <multistatus xmlns="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
+        <response>
+          <href>/123456789/principal/</href>
+          <propstat>
+            <prop>
+              <c:calendar-home-set>
+                <href>https://p01-caldav.icloud.com/123456789/calendars/</href>
+              </c:calendar-home-set>
+            </prop>
+            <status>HTTP/1.1 200 OK</status>
+          </propstat>
+        </response>
+      </multistatus>`;
+
+    expect(parsePrincipalHref(principalXml)).toBe('/123456789/principal/');
+    expect(parseCalendarHomeHref(homeXml)).toBe('https://p01-caldav.icloud.com/123456789/calendars/');
+  });
+
+  it('filters out VTODO, inbox/outbox, and home collections when listing calendars', () => {
+    const calendarsXml = `<?xml version="1.0" encoding="utf-8"?>
+      <multistatus xmlns="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:a="http://apple.com/ns/ical/">
+        <response>
+          <href>/123456789/calendars/</href>
+          <propstat>
+            <prop>
+              <resourcetype><collection/></resourcetype>
+            </prop>
+            <status>HTTP/1.1 200 OK</status>
+          </propstat>
+        </response>
+        <response>
+          <href>/123456789/calendars/inbox/</href>
+          <propstat>
+            <prop>
+              <displayname>Inbox</displayname>
+              <resourcetype><collection/><c:calendar/><c:schedule-inbox/></resourcetype>
+              <c:supported-calendar-component-set><c:comp name="VEVENT"/></c:supported-calendar-component-set>
+            </prop>
+            <status>HTTP/1.1 200 OK</status>
+          </propstat>
+        </response>
+        <response>
+          <href>/123456789/calendars/tasks/</href>
+          <propstat>
+            <prop>
+              <displayname>Reminders</displayname>
+              <resourcetype><collection/><c:calendar/></resourcetype>
+              <c:supported-calendar-component-set><c:comp name="VTODO"/></c:supported-calendar-component-set>
+            </prop>
+            <status>HTTP/1.1 200 OK</status>
+          </propstat>
+        </response>
+        <response>
+          <href>/123456789/calendars/home/</href>
+          <propstat>
+            <prop>
+              <displayname>Home</displayname>
+              <resourcetype><collection/><c:calendar/></resourcetype>
+              <c:supported-calendar-component-set><c:comp name="VEVENT"/></c:supported-calendar-component-set>
+              <a:calendar-color>#0E61B9FF</a:calendar-color>
+              <current-user-privilege-set>
+                <privilege><read/></privilege>
+                <privilege><write/></privilege>
+              </current-user-privilege-set>
+            </prop>
+            <status>HTTP/1.1 200 OK</status>
+          </propstat>
+        </response>
+        <response>
+          <href>/123456789/calendars/holidays/</href>
+          <propstat>
+            <prop>
+              <displayname>Holidays</displayname>
+              <resourcetype><collection/><c:calendar/></resourcetype>
+              <c:supported-calendar-component-set><c:comp name="VEVENT"/></c:supported-calendar-component-set>
+              <current-user-privilege-set>
+                <privilege><read/></privilege>
+              </current-user-privilege-set>
+            </prop>
+            <status>HTTP/1.1 200 OK</status>
+          </propstat>
+        </response>
+      </multistatus>`;
+
+    const calendars = parseCalendars(calendarsXml, CALENDAR_HOME_URL);
+    expect(calendars).toEqual([
+      {
+        calendarId: 'home',
+        name: 'Home',
+        color: '#0E61B9FF',
+        readOnly: false,
+      },
+      {
+        calendarId: 'holidays',
+        name: 'Holidays',
+        readOnly: true,
+      },
+    ]);
+  });
+
+  it('parses single-item REPORT response cleanly', () => {
+    const reportXml = `<?xml version="1.0" encoding="utf-8"?>
+      <multistatus xmlns="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
+        <response>
+          <href>/123456789/calendars/home/event-1.ics</href>
+          <propstat>
+            <prop>
+              <getetag>"etag-1"</getetag>
+              <c:calendar-data>BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR</c:calendar-data>
+            </prop>
+            <status>HTTP/1.1 200 OK</status>
+          </propstat>
+        </response>
+      </multistatus>`;
+
+    expect(parseCalendarQueryReport(reportXml)).toEqual([
+      {
+        href: '/123456789/calendars/home/event-1.ics',
+        etag: '"etag-1"',
+        calendarData: 'BEGIN:VCALENDAR\nVERSION:2.0\nEND:VCALENDAR',
+      },
+    ]);
+  });
+});
+
+describe('iCalendar parsing, building, and Read-Modify-Write merging', () => {
+  it('normalizes VTIMEZONE events to UTC and expands RRULE with EXDATE and overrides', () => {
+    const ics = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'PRODID:-//Example//Test//EN',
+      'BEGIN:VTIMEZONE',
+      'TZID:Asia/Tokyo',
+      'BEGIN:STANDARD',
+      'DTSTART:19700101T000000',
+      'TZOFFSETFROM:+0900',
+      'TZOFFSETTO:+0900',
+      'TZNAME:JST',
+      'END:STANDARD',
+      'END:VTIMEZONE',
+      'BEGIN:VEVENT',
+      'UID:recur-1',
+      'DTSTAMP:20260601T000000Z',
+      'DTSTART;TZID=Asia/Tokyo:20260601T090000',
+      'DTEND;TZID=Asia/Tokyo:20260601T100000',
+      'SUMMARY:Daily Standup',
+      'RRULE:FREQ=DAILY;COUNT=4',
+      'EXDATE;TZID=Asia/Tokyo:20260602T090000',
+      'END:VEVENT',
+      'BEGIN:VEVENT',
+      'UID:recur-1',
+      'RECURRENCE-ID;TZID=Asia/Tokyo:20260603T090000',
+      'DTSTAMP:20260601T000000Z',
+      'DTSTART;TZID=Asia/Tokyo:20260603T110000',
+      'DTEND;TZID=Asia/Tokyo:20260603T120000',
+      'SUMMARY:Daily Standup (Shifted)',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n');
+
+    const events = parseCalendarEventsFromIcs({
+      icsText: ics,
+      calendarId: 'work',
+      etag: '"etag-recur"',
+      expandRecurring: true,
+      rangeStart: new Date('2026-06-01T00:00:00Z'),
+      rangeEnd: new Date('2026-06-05T00:00:00Z'),
+    });
+
+    expect(events).toHaveLength(3);
+    expect(events[0]).toMatchObject({
+      eventId: 'recur-1',
+      summary: 'Daily Standup',
+      start: '2026-06-01T00:00:00.000Z',
+      end: '2026-06-01T01:00:00.000Z',
+      isRecurring: true,
+    });
+    expect(events[1]).toMatchObject({
+      summary: 'Daily Standup (Shifted)',
+      start: '2026-06-03T02:00:00.000Z',
+      end: '2026-06-03T03:00:00.000Z',
+      isRecurring: true,
+    });
+    expect(events[2]).toMatchObject({
+      summary: 'Daily Standup',
+      start: '2026-06-04T00:00:00.000Z',
+      end: '2026-06-04T01:00:00.000Z',
+      isRecurring: true,
+    });
+  });
+
+  it('builds valid timed and all-day events and rejects invalid ranges', () => {
+    const timedIcs = buildNewEventIcs('evt-timed', {
+      summary: 'Planning',
+      start: '2026-06-10T10:00:00Z',
+      end: '2026-06-10T11:00:00Z',
+      description: 'Quarterly sync',
+      location: 'Room A',
+      url: 'https://example.com/meeting',
+    });
+
+    const parsedTimed = parseCalendarEventsFromIcs({
+      icsText: timedIcs,
+      calendarId: 'work',
+      expandRecurring: false,
+    });
+    expect(parsedTimed[0]).toMatchObject({
+      eventId: 'evt-timed',
+      summary: 'Planning',
+      start: '2026-06-10T10:00:00.000Z',
+      end: '2026-06-10T11:00:00.000Z',
+      allDay: false,
+      description: 'Quarterly sync',
+      location: 'Room A',
+      url: 'https://example.com/meeting',
+    });
+
+    const allDayIcs = buildNewEventIcs('evt-allday', {
+      summary: 'Offsite',
+      start: '2026-06-15',
+      end: '2026-06-16',
+      allDay: true,
+    });
+    const parsedAllDay = parseCalendarEventsFromIcs({
+      icsText: allDayIcs,
+      calendarId: 'work',
+      expandRecurring: false,
+    });
+    expect(parsedAllDay[0]).toMatchObject({
+      eventId: 'evt-allday',
+      summary: 'Offsite',
+      start: '2026-06-15',
+      end: '2026-06-16',
+      allDay: true,
+    });
+
+    expect(() =>
+      buildNewEventIcs('bad', {
+        summary: 'Invalid',
+        start: '2026-06-10T12:00:00Z',
+        end: '2026-06-10T11:00:00Z',
+      }),
+    ).toThrow(CalDAVError);
+  });
+
+  it('merges only allowlisted fields while preserving Apple-specific properties, alarms, attendees, and RRULE', () => {
+    const existingIcs = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'PRODID:-//Apple Inc.//iCloud Calendar//EN',
+      'BEGIN:VEVENT',
+      'UID:keep-props-1',
+      'DTSTAMP:20260601T000000Z',
+      'DTSTART:20260610T090000Z',
+      'DTEND:20260610T100000Z',
+      'SUMMARY:Original Title',
+      'DESCRIPTION:Original Description',
+      'LOCATION:Old Room',
+      'SEQUENCE:2',
+      'RRULE:FREQ=WEEKLY;COUNT=5',
+      'ORGANIZER;CN="Organizer":mailto:organizer@example.com',
+      'ATTENDEE;CN="Guest":mailto:guest@example.com',
+      'X-APPLE-TRAVEL-ADVISORY-BEHAVIOR:AUTOMATIC',
+      'BEGIN:VALARM',
+      'ACTION:DISPLAY',
+      'DESCRIPTION:Reminder',
+      'TRIGGER:-PT15M',
+      'END:VALARM',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n');
+
+    const updatedIcs = mergeUpdateEventIcs(existingIcs, {
+      summary: 'Updated Title',
+      location: null,
+    });
+
+    expect(updatedIcs).toContain('SUMMARY:Updated Title');
+    expect(updatedIcs).toContain('DESCRIPTION:Original Description');
+    expect(updatedIcs).not.toContain('LOCATION:Old Room');
+    expect(updatedIcs).toContain('SEQUENCE:3');
+    expect(updatedIcs).toContain('RRULE:FREQ=WEEKLY;COUNT=5');
+    expect(updatedIcs).toContain('ORGANIZER');
+    expect(updatedIcs).toContain('ATTENDEE');
+    expect(updatedIcs).toContain('X-APPLE-TRAVEL-ADVISORY-BEHAVIOR:AUTOMATIC');
+    expect(updatedIcs).toContain('BEGIN:VALARM');
+    expect(updatedIcs).toContain('DTSTART:20260610T090000Z');
+  });
+});
+
+describe('CalDAVClient HTTP flows', () => {
+  it('performs discovery once, queries events, creates, updates with If-Match, and deletes', async () => {
+    const recordedCalls: Array<{
+      method: string;
+      url: string;
+      headers: Record<string, string>;
+      body?: string;
+    }> = [];
+    let storedEtag = '"etag-v1"';
+    let storedIcs = buildNewEventIcs('evt-100', {
+      summary: 'Initial Event',
+      start: '2026-06-20T09:00:00Z',
+      end: '2026-06-20T10:00:00Z',
+      location: 'Tokyo',
+    });
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = init?.method ?? 'GET';
+      const headersObj = new Headers(init?.headers);
+      const headers: Record<string, string> = {};
+      headersObj.forEach((v, k) => {
+        headers[k] = v;
+      });
+      const body = typeof init?.body === 'string' ? init.body : undefined;
+      recordedCalls.push({method, url, headers, body});
+
+      if (method === 'PROPFIND' && url === 'https://caldav.icloud.com/') {
+        return new Response(
+          `<?xml version="1.0"?><multistatus xmlns="DAV:"><response><href>/</href><propstat><prop><current-user-principal><href>/123456789/principal/</href></current-user-principal></prop><status>HTTP/1.1 200 OK</status></propstat></response></multistatus>`,
+          {status: 207},
+        );
+      }
+      if (method === 'PROPFIND' && url === 'https://caldav.icloud.com/123456789/principal/') {
+        return new Response(
+          `<?xml version="1.0"?><multistatus xmlns="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><response><href>/123456789/principal/</href><propstat><prop><c:calendar-home-set><href>${CALENDAR_HOME_URL}</href></c:calendar-home-set></prop><status>HTTP/1.1 200 OK</status></propstat></response></multistatus>`,
+          {status: 207},
+        );
+      }
+      if (method === 'PROPFIND' && url === CALENDAR_HOME_URL) {
+        return new Response(
+          `<?xml version="1.0"?><multistatus xmlns="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><response><href>/123456789/calendars/home/</href><propstat><prop><displayname>Home</displayname><resourcetype><collection/><c:calendar/></resourcetype><c:supported-calendar-component-set><c:comp name="VEVENT"/></c:supported-calendar-component-set></prop><status>HTTP/1.1 200 OK</status></propstat></response></multistatus>`,
+          {status: 207},
+        );
+      }
+      if (method === 'REPORT' && url === `${CALENDAR_HOME_URL}home/`) {
+        return new Response(
+          `<?xml version="1.0"?><multistatus xmlns="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><response><href>/123456789/calendars/home/evt-100.ics</href><propstat><prop><getetag>${storedEtag}</getetag><c:calendar-data>${storedIcs}</c:calendar-data></prop><status>HTTP/1.1 200 OK</status></propstat></response></multistatus>`,
+          {status: 207},
+        );
+      }
+      if (method === 'GET' && url === `${CALENDAR_HOME_URL}home/evt-100.ics`) {
+        return new Response(storedIcs, {status: 200, headers: {ETag: storedEtag}});
+      }
+      if (method === 'PUT' && url === `${CALENDAR_HOME_URL}home/evt-100.ics`) {
+        expect(headers['if-match']).toBe(storedEtag);
+        storedIcs = body ?? storedIcs;
+        storedEtag = '"etag-v2"';
+        return new Response(null, {status: 204, headers: {ETag: storedEtag}});
+      }
+      if (method === 'PUT' && url.startsWith(`${CALENDAR_HOME_URL}home/`) && url.endsWith('.ics')) {
+        expect(headers['if-none-match']).toBe('*');
+        return new Response(null, {status: 201, headers: {ETag: '"etag-created"'}});
+      }
+      if (method === 'DELETE' && url === `${CALENDAR_HOME_URL}home/evt-100.ics`) {
+        expect(headers['if-match']).toBe('"etag-v2"');
+        return new Response(null, {status: 204});
+      }
+
+      return new Response('Not Found', {status: 404});
+    };
+
+    const client = createCalDAVClient({
+      appleId: 'user@example.com',
+      appSpecificPassword: 'aaaa-bbbb-cccc-dddd',
+      fetchImpl: mockFetch,
+    });
+
+    const calendars = await client.listCalendars();
+    expect(calendars).toHaveLength(1);
+    expect(calendars[0].calendarId).toBe('home');
+    expect(recordedCalls[0].headers.authorization).toBe(`Basic ${btoa('user@example.com:aaaa-bbbb-cccc-dddd')}`);
+
+    const events = await client.listEvents({
+      timeMin: '2026-06-01T00:00:00Z',
+      timeMax: '2026-06-30T23:59:59Z',
+    });
+    expect(events).toHaveLength(1);
+    expect(events[0].summary).toBe('Initial Event');
+
+    // Principal discovery was cached and only executed once.
+    const principalCalls = recordedCalls.filter((c) => c.method === 'PROPFIND' && c.url === 'https://caldav.icloud.com/');
+    expect(principalCalls).toHaveLength(1);
+
+    const matched = await client.searchEvents({query: 'tokyo'});
+    expect(matched).toHaveLength(1);
+
+    const created = await client.createEvent({
+      calendarId: 'home',
+      summary: 'New Meeting',
+      start: '2026-06-21T10:00:00Z',
+      end: '2026-06-21T11:00:00Z',
+    });
+    expect(created.etag).toBe('"etag-created"');
+
+    const updated = await client.updateEvent({
+      calendarId: 'home',
+      eventId: 'evt-100',
+      summary: 'Renamed Event',
+    });
+    expect(updated.summary).toBe('Renamed Event');
+    expect(updated.etag).toBe('"etag-v2"');
+
+    const deleted = await client.deleteEvent({
+      calendarId: 'home',
+      eventId: 'evt-100',
+      etag: '"etag-v2"',
+    });
+    expect(deleted).toEqual({deleted: true, calendarId: 'home', eventId: 'evt-100'});
+  });
+
+  it('rejects path traversal segments and maps 412 conflict errors', async () => {
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = init?.method ?? 'GET';
+      if (method === 'PROPFIND' && url === 'https://caldav.icloud.com/') {
+        return new Response(
+          `<?xml version="1.0"?><multistatus xmlns="DAV:"><response><href>/</href><propstat><prop><current-user-principal><href>/123456789/principal/</href></current-user-principal></prop><status>HTTP/1.1 200 OK</status></propstat></response></multistatus>`,
+          {status: 207},
+        );
+      }
+      if (method === 'PROPFIND' && url === 'https://caldav.icloud.com/123456789/principal/') {
+        return new Response(
+          `<?xml version="1.0"?><multistatus xmlns="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><response><href>/123456789/principal/</href><propstat><prop><c:calendar-home-set><href>${CALENDAR_HOME_URL}</href></c:calendar-home-set></prop><status>HTTP/1.1 200 OK</status></propstat></response></multistatus>`,
+          {status: 207},
+        );
+      }
+      if (method === 'GET') {
+        const ics = buildNewEventIcs('evt-1', {
+          summary: 'A',
+          start: '2026-06-01T00:00:00Z',
+          end: '2026-06-01T01:00:00Z',
+        });
+        return new Response(ics, {status: 200, headers: {ETag: '"etag-server"'}});
+      }
+      if (method === 'PUT') {
+        return new Response('Precondition Failed', {status: 412});
+      }
+      return new Response('Not Found', {status: 404});
+    };
+
+    const client = createCalDAVClient({
+      appleId: 'user@example.com',
+      appSpecificPassword: 'aaaa-bbbb-cccc-dddd',
+      fetchImpl: mockFetch,
+    });
+
+    await expect(client.getEvent('../etc', 'evt-1')).rejects.toMatchObject({
+      code: 'validation_error',
+    });
+
+    await expect(
+      client.updateEvent({
+        calendarId: 'home',
+        eventId: 'evt-1',
+        etag: '"etag-stale"',
+        summary: 'B',
+      }),
+    ).rejects.toMatchObject({
+      code: 'conflict',
+      status: 412,
+    });
+  });
+});

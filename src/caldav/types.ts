@@ -1,0 +1,133 @@
+/**
+ * Error categories returned by the CalDAV client.
+ */
+export type CalDAVErrorCode =
+  'unauthorized' | 'forbidden' | 'not_found' | 'conflict' | 'validation_error' | 'upstream_error' | 'parse_error';
+
+/**
+ * Structured error thrown by CalDAVClient implementations.
+ */
+export class CalDAVError extends Error {
+  readonly code: CalDAVErrorCode;
+  readonly status?: number;
+
+  constructor(code: CalDAVErrorCode, message: string, status?: number) {
+    super(message);
+    this.name = 'CalDAVError';
+    this.code = code;
+    this.status = status;
+  }
+}
+
+/**
+ * Metadata for an Apple Calendar collection supporting VEVENT items.
+ */
+export interface AppleCalendar {
+  readonly calendarId: string;
+  readonly name: string;
+  readonly color?: string;
+  readonly description?: string;
+  readonly readOnly: boolean;
+}
+
+/**
+ * Strictly allowlisted editable fields shared by create_event and update_event.
+ * Properties outside this set (such as RRULE, VALARM, ATTENDEE, X-APPLE-*) are never writable.
+ */
+export interface EditableEventFields {
+  readonly summary?: string;
+  readonly start?: string;
+  readonly end?: string;
+  readonly allDay?: boolean;
+  readonly description?: string | null;
+  readonly location?: string | null;
+  readonly url?: string | null;
+}
+
+/**
+ * Canonical representation of a calendar event returned to MCP tools.
+ * Datetimes are normalized to UTC ISO 8601 strings; all-day dates use YYYY-MM-DD.
+ */
+export interface CalendarEvent {
+  readonly calendarId: string;
+  readonly eventId: string;
+  readonly etag?: string;
+  readonly summary: string;
+  readonly start: string;
+  readonly end: string;
+  readonly allDay: boolean;
+  readonly description?: string;
+  readonly location?: string;
+  readonly url?: string;
+  readonly recurrenceRule?: string;
+  readonly isRecurring: boolean;
+  readonly recurrenceId?: string;
+}
+
+/**
+ * Input required to create a new calendar event.
+ */
+export interface CreateEventInput {
+  readonly calendarId: string;
+  readonly summary: string;
+  readonly start: string;
+  readonly end: string;
+  readonly allDay?: boolean;
+  readonly description?: string | null;
+  readonly location?: string | null;
+  readonly url?: string | null;
+}
+
+/**
+ * Input required to update an existing calendar event via Read-Modify-Write.
+ */
+export interface UpdateEventInput extends EditableEventFields {
+  readonly calendarId: string;
+  readonly eventId: string;
+  readonly etag?: string;
+}
+
+/**
+ * Input required to delete an event.
+ */
+export interface DeleteEventInput {
+  readonly calendarId: string;
+  readonly eventId: string;
+  readonly etag?: string;
+}
+
+/**
+ * Options for listing events across one or all calendars.
+ */
+export interface ListEventsOptions {
+  readonly calendarId?: string;
+  readonly timeMin: string;
+  readonly timeMax: string;
+  readonly expandRecurring?: boolean;
+  readonly maxResults?: number;
+}
+
+/**
+ * Options for searching events by keyword.
+ */
+export interface SearchEventsOptions {
+  readonly query: string;
+  readonly calendarId?: string;
+  readonly timeMin?: string;
+  readonly timeMax?: string;
+  readonly maxResults?: number;
+}
+
+/**
+ * Abstract client interface for Apple Calendar (CalDAV) operations.
+ * MCP tools depend solely on this interface for decoupling and testability.
+ */
+export interface CalDAVClient {
+  listCalendars(): Promise<readonly AppleCalendar[]>;
+  listEvents(options: ListEventsOptions): Promise<readonly CalendarEvent[]>;
+  getEvent(calendarId: string, eventId: string): Promise<CalendarEvent>;
+  searchEvents(options: SearchEventsOptions): Promise<readonly CalendarEvent[]>;
+  createEvent(input: CreateEventInput): Promise<CalendarEvent>;
+  updateEvent(input: UpdateEventInput): Promise<CalendarEvent>;
+  deleteEvent(input: DeleteEventInput): Promise<{readonly deleted: true; readonly calendarId: string; readonly eventId: string}>;
+}

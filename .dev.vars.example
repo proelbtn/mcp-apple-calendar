@@ -1,0 +1,4 @@
+# Local development only (never commit .dev.vars)
+AUTH_BYPASS_FOR_LOCAL_DEV="true"
+APPLE_ID="your-apple-id@example.com"
+APPLE_APP_SPECIFIC_PASSWORD="xxxx-xxxx-xxxx-xxxx"
