@@ -1,6 +1,6 @@
 import {describe, expect, it} from 'vitest';
 import {createCalDAVClient} from '../src/caldav/client.js';
-import {buildNewEventIcs, mergeUpdateEventIcs, parseCalendarEventsFromIcs} from '../src/caldav/ical.js';
+import {buildNewEventIcs, mergeUpdateEventIcs, mutateOccurrenceIcs, parseCalendarEventsFromIcs} from '../src/caldav/ical.js';
 import {CalDAVError} from '../src/caldav/types.js';
 import {parseCalendarHomeHref, parseCalendarQueryReport, parseCalendars, parsePrincipalHref} from '../src/caldav/xml.js';
 
@@ -213,6 +213,26 @@ describe('iCalendar parsing, building, and Read-Modify-Write merging', () => {
       end: '2026-06-04T01:00:00.000Z',
       isRecurring: true,
     });
+  });
+
+  it('preserves DATE identifiers when excluding an all-day occurrence', () => {
+    const icsText = buildNewEventIcs('holiday', {
+      summary: 'Holiday',
+      start: '2026-06-01',
+      end: '2026-06-02',
+      allDay: true,
+      recurrenceRule: 'FREQ=DAILY;UNTIL=20260603',
+    });
+    const excluded = mutateOccurrenceIcs(icsText, '2026-06-01');
+    expect(excluded.icsText).toContain('EXDATE;VALUE=DATE:20260601');
+    const events = parseCalendarEventsFromIcs({
+      icsText: excluded.icsText,
+      calendarId: 'home',
+      expandRecurring: true,
+      rangeStart: new Date('2026-06-01'),
+      rangeEnd: new Date('2026-06-04'),
+    });
+    expect(events.map(({recurrenceId}) => recurrenceId)).toEqual(['2026-06-02', '2026-06-03']);
   });
 
   it('builds valid timed and all-day events and rejects invalid ranges', () => {
@@ -511,6 +531,7 @@ describe('CalDAVClient HTTP flows', () => {
       headers: Record<string, string>;
       body?: string;
     }> = [];
+    let storedVersion = 1;
     let storedEtag = '"etag-v1"';
     let storedIcs = buildNewEventIcs('evt-100', {
       summary: 'Initial Event',
@@ -560,7 +581,8 @@ describe('CalDAVClient HTTP flows', () => {
       if (method === 'PUT' && url === `${CALENDAR_HOME_URL}home/evt-100.ics`) {
         expect(headers['if-match']).toBe(storedEtag);
         storedIcs = body ?? storedIcs;
-        storedEtag = '"etag-v2"';
+        storedVersion += 1;
+        storedEtag = `"etag-v${storedVersion}"`;
         return new Response(null, {status: 204, headers: {ETag: storedEtag}});
       }
       if (method === 'PUT' && url.startsWith(`${CALENDAR_HOME_URL}home/`) && url.endsWith('.ics')) {
@@ -568,7 +590,7 @@ describe('CalDAVClient HTTP flows', () => {
         return new Response(null, {status: 201, headers: {ETag: '"etag-created"'}});
       }
       if (method === 'DELETE' && url === `${CALENDAR_HOME_URL}home/evt-100.ics`) {
-        expect(headers['if-match']).toBe('"etag-v2"');
+        expect(headers['if-match']).toBe(storedEtag);
         return new Response(null, {status: 204});
       }
 
@@ -599,14 +621,16 @@ describe('CalDAVClient HTTP flows', () => {
 
     const matched = await client.searchEvents({query: 'tokyo'});
     expect(matched).toHaveLength(1);
+    expect(await client.searchEvents({query: 'tokyo', recurringOnly: true})).toEqual([]);
 
     const created = await client.createEvent({
       calendarId: 'home',
       summary: 'New Meeting',
       start: '2026-06-21T10:00:00Z',
       end: '2026-06-21T11:00:00Z',
+      recurrenceRule: 'FREQ=DAILY;COUNT=3',
     });
-    expect(created.etag).toBe('"etag-created"');
+    expect(created).toMatchObject({etag: '"etag-created"', isRecurring: true, recurrenceRule: 'FREQ=DAILY;COUNT=3'});
 
     const updated = await client.updateEvent({
       calendarId: 'home',
@@ -617,11 +641,41 @@ describe('CalDAVClient HTTP flows', () => {
     expect(updated.summary).toBe('Renamed Event');
     expect(updated.etag).toBe('"etag-v2"');
 
-    const deleted = await client.deleteEvent({
+    const createCall = recordedCalls.find((call) => call.headers['if-none-match'] === '*');
+    expect(createCall?.body).toContain('RRULE:FREQ=DAILY;COUNT=3');
+    if (createCall?.body === undefined) {
+      throw new Error('Expected a CalDAV PUT body for the new series');
+    }
+    storedIcs = createCall.body;
+
+    const recurrenceId = '2026-06-23T10:00:00.000Z';
+    const exception = await client.updateEvent({
       calendarId: 'home',
       eventId: 'evt-100',
       etag: '"etag-v2"',
+      recurrenceId,
+      start: '2026-06-20T12:00:00Z',
+      end: '2026-06-20T13:00:00Z',
     });
+    expect(exception).toMatchObject({recurrenceId, start: '2026-06-20T12:00:00.000Z', etag: '"etag-v3"'});
+
+    const search = {
+      query: 'New Meeting',
+      calendarId: 'home',
+      recurringOnly: true,
+      timeMin: '2026-06-20T00:00:00Z',
+      timeMax: '2026-06-21T00:00:00Z',
+    };
+    expect(await client.searchEvents(search)).toMatchObject([{recurrenceId}]);
+
+    const target = {calendarId: 'home', eventId: 'evt-100'};
+    await expect(client.deleteEvent({...target, etag: '"etag-v2"', recurrenceId})).rejects.toMatchObject({code: 'conflict'});
+    await expect(client.deleteEvent({...target, etag: '"etag-v3"', recurrenceId})).resolves.toMatchObject({deleted: true, recurrenceId});
+    expect(await client.searchEvents(search)).toEqual([]);
+    const remaining = await client.searchEvents({...search, timeMax: '2026-06-24T00:00:00Z'});
+    expect(remaining.map((event) => event.recurrenceId)).toEqual(['2026-06-21T10:00:00.000Z', '2026-06-22T10:00:00.000Z']);
+
+    const deleted = await client.deleteEvent({...target, etag: '"etag-v4"'});
     expect(deleted).toEqual({deleted: true, calendarId: 'home', eventId: 'evt-100'});
   });
 

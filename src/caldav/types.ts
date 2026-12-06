@@ -52,7 +52,7 @@ export interface StructuredLocation {
 
 /**
  * Strictly allowlisted editable fields shared by create_event and update_event.
- * Properties outside this set (such as RRULE, VALARM, ATTENDEE, X-APPLE-*) are never writable.
+ * Other properties (such as VALARM and ATTENDEE) are preserved during updates.
  */
 export interface EditableEventFields {
   readonly summary?: string;
@@ -99,6 +99,7 @@ export interface CalendarEvent {
  * Input required to create a new calendar event.
  */
 export interface CreateEventInput {
+  readonly recurrenceRule?: string;
   readonly calendarId: string;
   readonly summary: string;
   readonly start: string;
@@ -114,6 +115,7 @@ export interface CreateEventInput {
  * Input required to update an existing calendar event via Read-Modify-Write.
  */
 export interface UpdateEventInput extends EditableEventFields {
+  readonly recurrenceId?: string;
   readonly calendarId: string;
   readonly eventId: string;
   readonly etag: string;
@@ -123,9 +125,17 @@ export interface UpdateEventInput extends EditableEventFields {
  * Input required to delete an event.
  */
 export interface DeleteEventInput {
+  readonly recurrenceId?: string;
   readonly calendarId: string;
   readonly eventId: string;
   readonly etag: string;
+}
+
+export interface DeleteEventResult {
+  readonly deleted: true;
+  readonly calendarId: string;
+  readonly eventId: string;
+  readonly recurrenceId?: string;
 }
 
 /**
@@ -143,6 +153,7 @@ export interface ListEventsOptions {
  * Options for searching events by keyword.
  */
 export interface SearchEventsOptions {
+  readonly recurringOnly?: boolean;
   readonly query: string;
   readonly calendarId?: string;
   readonly timeMin?: string;
@@ -161,5 +172,5 @@ export interface CalDAVClient {
   searchEvents(options: SearchEventsOptions): Promise<readonly CalendarEvent[]>;
   createEvent(input: CreateEventInput): Promise<CalendarEvent>;
   updateEvent(input: UpdateEventInput): Promise<CalendarEvent>;
-  deleteEvent(input: DeleteEventInput): Promise<{readonly deleted: true; readonly calendarId: string; readonly eventId: string}>;
+  deleteEvent(input: DeleteEventInput): Promise<DeleteEventResult>;
 }

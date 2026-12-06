@@ -5,6 +5,14 @@ import {executeToolWithAudit, type ToolContext} from './calendars.js';
 const UTC_DATETIME_HINT =
   'ISO 8601 UTC date-time string (e.g. "2026-06-01T09:00:00Z"). For all-day events, use "YYYY-MM-DD" (end date is exclusive per RFC 5545).';
 
+const recurrenceIdSchema = z
+  .string()
+  .min(1)
+  .optional()
+  .describe(
+    'Original occurrence start (recurrenceId from list_events or search_events). Use an ISO 8601 UTC date-time, or YYYY-MM-DD for all-day series.',
+  );
+
 const structuredLocationSchema = z
   .object({
     title: z
@@ -52,6 +60,7 @@ const getEventSchema = z
 
 const searchEventsSchema = z
   .object({
+    recurringOnly: z.boolean().optional().describe('Return only recurring series and occurrences (default: false).'),
     query: z
       .string()
       .min(1)
@@ -67,11 +76,13 @@ const createEventSchema = z
   .object({
     calendarId: z.string().min(1).describe('Target calendarId from list_calendars.'),
     ...editableFieldsShape,
+    recurrenceRule: z.string().min(1).optional().describe('RFC 5545 RRULE value, for example FREQ=WEEKLY;BYDAY=MO;COUNT=10.'),
   })
   .strict();
 
 const updateEventSchema = z
   .object({
+    recurrenceId: recurrenceIdSchema,
     calendarId: z.string().min(1).describe('Target calendarId from list_calendars.'),
     eventId: z.string().min(1).describe('Event identifier (eventId) to update.'),
     etag: z.string().min(1).describe('Required ETag obtained from get_event or list_events for optimistic concurrency control (If-Match).'),
@@ -95,6 +106,7 @@ const updateEventSchema = z
 
 const deleteEventSchema = z
   .object({
+    recurrenceId: recurrenceIdSchema,
     calendarId: z.string().min(1).describe('Target calendarId from list_calendars.'),
     eventId: z.string().min(1).describe('Event identifier (eventId) to delete.'),
     etag: z.string().min(1).describe('Required ETag obtained from get_event or list_events for optimistic concurrency control (If-Match).'),
@@ -165,6 +177,7 @@ export function registerEventTools(server: McpServer, context: ToolContext): voi
       executeToolWithAudit('search_events', context, async () => {
         const events = await context.caldavClient.searchEvents({
           query: args.query,
+          recurringOnly: args.recurringOnly,
           calendarId: args.calendarId,
           timeMin: args.timeMin,
           timeMax: args.timeMax,
@@ -177,8 +190,7 @@ export function registerEventTools(server: McpServer, context: ToolContext): voi
   server.registerTool(
     'create_event',
     {
-      description:
-        'Creates a new Apple Calendar event using the allowlisted fields (summary, start, end, allDay, description, location, structuredLocation, url).',
+      description: 'Creates a new Apple Calendar event. Supply recurrenceRule to create a recurring series.',
       inputSchema: createEventSchema,
       annotations: {
         readOnlyHint: false,
@@ -191,6 +203,7 @@ export function registerEventTools(server: McpServer, context: ToolContext): voi
       executeToolWithAudit('create_event', context, async () => {
         const event = await context.caldavClient.createEvent({
           calendarId: args.calendarId,
+          recurrenceRule: args.recurrenceRule,
           summary: args.summary,
           start: args.start,
           end: args.end,
@@ -208,7 +221,7 @@ export function registerEventTools(server: McpServer, context: ToolContext): voi
     'update_event',
     {
       description:
-        'Updates only the provided allowlisted fields (summary, start, end, allDay, description, location, structuredLocation, url) on an existing event while preserving all other iCalendar properties. Passing only location clears X-APPLE-STRUCTURED-LOCATION; passing only structuredLocation clears LOCATION; passing location: "" clears both.',
+        'Updates only the provided allowlisted fields (summary, start, end, allDay, description, location, structuredLocation, url) on an existing event while preserving all other iCalendar properties. Supply recurrenceId to create or update an exception for one occurrence. Passing only location clears X-APPLE-STRUCTURED-LOCATION; passing only structuredLocation clears LOCATION; passing location: "" clears both.',
       inputSchema: updateEventSchema,
       annotations: {
         readOnlyHint: false,
@@ -223,6 +236,7 @@ export function registerEventTools(server: McpServer, context: ToolContext): voi
           calendarId: args.calendarId,
           eventId: args.eventId,
           etag: args.etag,
+          recurrenceId: args.recurrenceId,
           summary: args.summary,
           start: args.start,
           end: args.end,
@@ -239,7 +253,8 @@ export function registerEventTools(server: McpServer, context: ToolContext): voi
   server.registerTool(
     'delete_event',
     {
-      description: 'Permanently deletes an Apple Calendar event.',
+      description:
+        'Deletes one occurrence when recurrenceId is supplied. Otherwise deletes the event resource, including the entire series for recurring events.',
       inputSchema: deleteEventSchema,
       annotations: {
         readOnlyHint: false,
@@ -254,6 +269,7 @@ export function registerEventTools(server: McpServer, context: ToolContext): voi
           calendarId: args.calendarId,
           eventId: args.eventId,
           etag: args.etag,
+          recurrenceId: args.recurrenceId,
         });
       }),
   );

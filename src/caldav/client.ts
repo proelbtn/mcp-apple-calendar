@@ -1,4 +1,4 @@
-import {buildNewEventIcs, mergeUpdateEventIcs, parseCalendarEventsFromIcs} from './ical.js';
+import {buildNewEventIcs, mergeUpdateEventIcs, mutateOccurrenceIcs, parseCalendarEventsFromIcs} from './ical.js';
 import {
   CalDAVError,
   type AppleCalendar,
@@ -6,6 +6,7 @@ import {
   type CalendarEvent,
   type CreateEventInput,
   type DeleteEventInput,
+  type DeleteEventResult,
   type ListEventsOptions,
   type SearchEventsOptions,
   type UpdateEventInput,
@@ -371,7 +372,7 @@ export function createCalDAVClient(options: CreateCalDAVClientOptions): CalDAVCl
       throw new CalDAVError('not_found', `Event ${safeEventId} contained no VEVENT component`, 404);
     }
 
-    return events[0];
+    return events.find((event) => event.recurrenceId === undefined) ?? events[0];
   }
 
   async function searchEvents(options: SearchEventsOptions): Promise<readonly CalendarEvent[]> {
@@ -406,7 +407,7 @@ export function createCalDAVClient(options: CreateCalDAVClientOptions): CalDAVCl
       const haystack = [event.summary, event.description ?? '', event.location ?? '', event.structuredLocation?.title ?? '']
         .join('\n')
         .toLowerCase();
-      return haystack.includes(query);
+      return (!options.recurringOnly || event.isRecurring) && haystack.includes(query);
     });
 
     return sortEventsChronologically(matched).slice(0, maxResults);
@@ -417,6 +418,7 @@ export function createCalDAVClient(options: CreateCalDAVClientOptions): CalDAVCl
     const eventId = crypto.randomUUID();
     const icsText = buildNewEventIcs(eventId, {
       summary: input.summary,
+      recurrenceRule: input.recurrenceRule,
       start: input.start,
       end: input.end,
       allDay: input.allDay,
@@ -476,52 +478,11 @@ export function createCalDAVClient(options: CreateCalDAVClientOptions): CalDAVCl
     const homeUrl = await discoverCalendarHomeUrl();
     const eventUrl = buildEventResourceUrl(homeUrl, safeCalendarId, safeEventId);
 
-    const getResponse = await caldavFetch(
-      eventUrl,
-      {
-        method: 'GET',
-        headers: {
-          Accept: 'text/calendar',
-          'Accept-Encoding': 'identity',
-        },
-      },
-      'fetch existing event for update',
-    );
+    const existingIcs = await readEventForWrite(eventUrl, matchEtag);
+    const occurrence = input.recurrenceId === undefined ? undefined : mutateOccurrenceIcs(existingIcs, input.recurrenceId, input);
+    const updatedIcs = occurrence?.icsText ?? mergeUpdateEventIcs(existingIcs, input);
+    const newEtag = await putUpdatedEvent(eventUrl, matchEtag, updatedIcs);
 
-    const existingIcs = await getResponse.text();
-    const observedEtag = normalizeStrongEtag(getResponse.headers.get('etag'));
-
-    if (observedEtag !== undefined && matchEtag !== observedEtag) {
-      throw new CalDAVError('conflict', 'Provided etag does not match current server etag', 412);
-    }
-
-    const updatedIcs = mergeUpdateEventIcs(existingIcs, {
-      summary: input.summary,
-      start: input.start,
-      end: input.end,
-      allDay: input.allDay,
-      description: input.description,
-      location: input.location,
-      structuredLocation: input.structuredLocation,
-      url: input.url,
-    });
-
-    const putHeaders: Record<string, string> = {
-      'Content-Type': 'text/calendar; charset=utf-8',
-      'If-Match': matchEtag,
-    };
-
-    const putResponse = await caldavFetch(
-      eventUrl,
-      {
-        method: 'PUT',
-        headers: putHeaders,
-        body: updatedIcs,
-      },
-      'update event',
-    );
-
-    const newEtag = normalizeStrongEtag(putResponse.headers.get('etag'));
     const parsed = parseCalendarEventsFromIcs({
       icsText: updatedIcs,
       calendarId: safeCalendarId,
@@ -530,17 +491,51 @@ export function createCalDAVClient(options: CreateCalDAVClientOptions): CalDAVCl
       expandRecurring: false,
     });
 
-    return parsed[0];
+    return parsed.find((event) => event.recurrenceId === occurrence?.recurrenceId) ?? parsed[0];
   }
 
-  async function deleteEvent(
-    input: DeleteEventInput,
-  ): Promise<{readonly deleted: true; readonly calendarId: string; readonly eventId: string}> {
+  async function readEventForWrite(eventUrl: string, matchEtag: string): Promise<string> {
+    const response = await caldavFetch(
+      eventUrl,
+      {
+        method: 'GET',
+        headers: {Accept: 'text/calendar', 'Accept-Encoding': 'identity'},
+      },
+      'fetch existing event for update',
+    );
+    const observedEtag = normalizeStrongEtag(response.headers.get('etag'));
+    if (observedEtag !== undefined && matchEtag !== observedEtag) {
+      throw new CalDAVError('conflict', 'Provided etag does not match current server etag', 412);
+    }
+    return response.text();
+  }
+
+  async function putUpdatedEvent(eventUrl: string, matchEtag: string, icsText: string): Promise<string | undefined> {
+    const response = await caldavFetch(
+      eventUrl,
+      {
+        method: 'PUT',
+        headers: {'Content-Type': 'text/calendar; charset=utf-8', 'If-Match': matchEtag},
+        body: icsText,
+      },
+      'update event',
+    );
+    return normalizeStrongEtag(response.headers.get('etag'));
+  }
+
+  async function deleteEvent(input: DeleteEventInput): Promise<DeleteEventResult> {
     const safeCalendarId = validateSafeSegment(input.calendarId, 'calendarId');
     const safeEventId = validateSafeSegment(input.eventId, 'eventId');
     const matchEtag = requireStrongEtag(input.etag);
     const homeUrl = await discoverCalendarHomeUrl();
     const eventUrl = buildEventResourceUrl(homeUrl, safeCalendarId, safeEventId);
+
+    if (input.recurrenceId !== undefined) {
+      const existingIcs = await readEventForWrite(eventUrl, matchEtag);
+      const occurrence = mutateOccurrenceIcs(existingIcs, input.recurrenceId);
+      await putUpdatedEvent(eventUrl, matchEtag, occurrence.icsText);
+      return {deleted: true, calendarId: safeCalendarId, eventId: safeEventId, recurrenceId: occurrence.recurrenceId};
+    }
 
     await caldavFetch(
       eventUrl,

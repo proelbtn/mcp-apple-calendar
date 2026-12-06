@@ -6,21 +6,28 @@ Apple カレンダー（iCloud CalDAV）を参照・編集するためのリモ�
 
 ## 提供する MCP ツール
 
-| ツール名         | 種別 | 主なパラメータ                                                                                                 | 概要                                                                                       |
-| ---------------- | ---- | -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| `list_calendars` | 参照 | なし                                                                                                           | `VEVENT` を扱うカレンダー一覧（`calendarId`, `name`, `color`, `readOnly`）を返します       |
-| `list_events`    | 参照 | `timeMin`, `timeMax`, `calendarId?`, `expandRecurring?`, `maxResults?`                                         | 指定期間の予定一覧を UTC 基準で返します（`calendarId` 省略時は全カレンダー横断）           |
-| `get_event`      | 参照 | `calendarId`, `eventId`                                                                                        | 単一予定の詳細と `etag` を取得します                                                       |
-| `search_events`  | 参照 | `query`, `calendarId?`, `timeMin?`, `timeMax?`, `maxResults?`                                                  | タイトル・説明・場所を大文字小文字区別なくキーワード検索します                             |
-| `create_event`   | 作成 | `calendarId`, `summary`, `start`, `end`, `allDay?`, `description?`, `location?`, `structuredLocation?`, `url?` | 新規予定を作成します（`If-None-Match: *`）                                                 |
-| `update_event`   | 更新 | `calendarId`, `eventId`, `etag`, および編集可能フィールド                                                      | 既存予定を `GET` し、指定された許可フィールドのみ差し替えて `If-Match` 付きで `PUT` します |
-| `delete_event`   | 削除 | `calendarId`, `eventId`, `etag`                                                                                | 予定を削除します（`destructiveHint: true`）                                                |
+| ツール名         | 種別 | 主なパラメータ                                                                                                                    | 概要                                                                                       |
+| ---------------- | ---- | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `list_calendars` | 参照 | なし                                                                                                                              | `VEVENT` を扱うカレンダー一覧（`calendarId`, `name`, `color`, `readOnly`）を返します       |
+| `list_events`    | 参照 | `timeMin`, `timeMax`, `calendarId?`, `expandRecurring?`, `maxResults?`                                                            | 指定期間の予定一覧を UTC 基準で返します（`calendarId` 省略時は全カレンダー横断）           |
+| `get_event`      | 参照 | `calendarId`, `eventId`                                                                                                           | 単一予定の詳細と `etag` を取得します                                                       |
+| `search_events`  | 参照 | `query`, `calendarId?`, `timeMin?`, `timeMax?`, `recurringOnly?`, `maxResults?`                                                   | タイトル・説明・場所を大文字小文字区別なくキーワード検索します                             |
+| `create_event`   | 作成 | `calendarId`, `summary`, `start`, `end`, `allDay?`, `description?`, `location?`, `structuredLocation?`, `url?`, `recurrenceRule?` | 新規予定を作成します（`If-None-Match: *`）                                                 |
+| `update_event`   | 更新 | `calendarId`, `eventId`, `etag`, `recurrenceId?`, および編集可能フィールド                                                        | 既存予定を `GET` し、指定された許可フィールドのみ差し替えて `If-Match` 付きで `PUT` します |
+| `delete_event`   | 削除 | `calendarId`, `eventId`, `etag`, `recurrenceId?`                                                                                  | 予定を削除します（`destructiveHint: true`）                                                |
+
+### 繰り返し予定
+
+- 作成するには、`create_event` に `recurrenceRule` を指定します。たとえば月曜日から始まる毎週の予定を 10 回作るには `FREQ=WEEKLY;BYDAY=MO;COUNT=10` を渡します。`UNTIL` を使う場合は、時刻付きの予定では UTC（例 `20261231T235959Z`）、終日予定では日付（例 `20261231`）を指定します。
+- 1 回分を変更するには、`update_event` に `calendarId`、`eventId`、`etag`、`recurrenceId` と編集する項目を渡します。この操作で例外予定を作成し、既存の例外があれば更新します。日時を変更した後も、`recurrenceId` には元の開催日時を使います。
+- `search_events` に `recurringOnly: true` を指定すると、繰り返し予定に絞ってキーワード検索できます。`timeMin` と `timeMax` を指定すると、期間内の開催回とその `recurrenceId` が返ります。`list_events` からも取得できます。
+- `delete_event` に `recurrenceId` を指定すると、その回だけを削除します。省略すると、例外予定を含むシリーズ全体を削除します。更新・削除には対象シリーズの最新の `etag` を使用してください。
 
 ### 編集可能フィールドの制限（安全設計）
 
-- `create_event` / `update_event` で変更できるのは **`summary`, `start`, `end`, `allDay`, `description`, `location`, `structuredLocation`, `url`** の 8 フィールドのみです。
+- 予定の基本情報として `create_event` / `update_event` で指定できるのは **`summary`, `start`, `end`, `allDay`, `description`, `location`, `structuredLocation`, `url`** の 8 フィールドです。
   - `structuredLocation` は Apple Calendar の `X-APPLE-STRUCTURED-LOCATION`（`title`, `latitude`, `longitude`, `radius?`）に対応します。`location` のみ指定時は `X-APPLE-STRUCTURED-LOCATION` を削除し、`structuredLocation` のみ指定時は `LOCATION` を削除、`location: ""` 指定時は両方を削除します。
-- Zod `.strict()` スキーマにより、それ以外のフィールド（`rrule`, `attendees`, `alarms`, `organizer` 等）はツール境界で拒否されます。
+- Zod `.strict()` スキーマにより、各ツールの入力に定義されていないフィールド（`rrule`, `attendees`, `alarms`, `organizer` 等）は拒否されます。
 - `update_event` は Read-Modify-Write（`GET` → 許可フィールドのみマージ → `If-Match` 付き `PUT`）で動作し、既存の `RRULE`、`VALARM`、`ATTENDEE`、`ORGANIZER`、`X-APPLE-*`、`VTIMEZONE` などのプロパティを保持します。
 - 日時はすべて **UTC（ISO 8601）** を基準とします（終日予定のみ `YYYY-MM-DD`、RFC 5545 に従い終了日は排他）。
 
