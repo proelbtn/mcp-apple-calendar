@@ -312,6 +312,43 @@ describe('iCalendar parsing, building, and Read-Modify-Write merging', () => {
     expect(updatedIcs).toContain('BEGIN:VALARM');
     expect(updatedIcs).toContain('DTSTART:20260610T090000Z');
   });
+
+  it('preserves X-APPLE-STRUCTURED-LOCATION and X-TITLE verbatim when updating location', () => {
+    const structuredLocationLine =
+      'X-APPLE-STRUCTURED-LOCATION;VALUE=URI;X-ADDRESS=1-1-1 Example;X-APPLE-RADIUS=100;' +
+      'X-APPLE-REFERENCEFRAME=1;X-TITLE="札幌市時計台^n北海道札幌市中央区北1条西2丁目":geo:43.062571,141.353495';
+    const existingIcs = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'PRODID:-//Apple Inc.//macOS 15.0//EN',
+      'BEGIN:VEVENT',
+      'UID:evt-structured-1',
+      'DTSTART:20260610T090000Z',
+      'DTEND:20260610T100000Z',
+      'SUMMARY:Meeting',
+      'LOCATION:札幌市時計台',
+      structuredLocationLine,
+      'SEQUENCE:1',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n');
+
+    const updatedIcs = mergeUpdateEventIcs(existingIcs, {
+      location: '大通公園',
+    });
+
+    const unfoldedUpdatedIcs = updatedIcs.replace(/\r\n[ \t]|\n[ \t]/g, '');
+    expect(updatedIcs).toContain('LOCATION:大通公園');
+    expect(unfoldedUpdatedIcs).toContain('X-TITLE="札幌市時計台^n北海道札幌市中央区北1条西2丁目"');
+    expect(unfoldedUpdatedIcs).not.toContain('^^n');
+
+    const [parsed] = parseCalendarEventsFromIcs({
+      icsText: updatedIcs,
+      calendarId: 'cal-1',
+      etag: '"etag-2"',
+    });
+    expect(parsed.location).toBe('大通公園');
+  });
 });
 
 describe('CalDAVClient HTTP flows', () => {

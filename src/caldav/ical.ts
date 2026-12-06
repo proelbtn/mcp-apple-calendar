@@ -315,7 +315,125 @@ export function buildNewEventIcs(
   applyOptionalStringProp(vevent, 'url', fields.url);
 
   vcalendar.addSubcomponent(vevent);
-  return vcalendar.toString();
+  return quoteCaretEscapedParameters(vcalendar.toString());
+}
+
+const utf8Encoder = new TextEncoder();
+
+/**
+ * Folds a single logical iCalendar content line to at most 75 UTF-8 octets per
+ * physical line, as specified in RFC 5545 Section 3.1, without splitting multi-byte
+ * UTF-8 characters.
+ */
+function foldIcsLine(line: string, lineEnding: string): string {
+  if (utf8Encoder.encode(line).length <= 75) {
+    return line;
+  }
+
+  const chunks: string[] = [];
+  let current = '';
+  let currentBytes = 0;
+  let maxBytes = 75;
+
+  for (const ch of line) {
+    const chBytes = utf8Encoder.encode(ch).length;
+    if (currentBytes + chBytes > maxBytes && current.length > 0) {
+      chunks.push(current);
+      current = ` ${ch}`;
+      currentBytes = 1 + chBytes;
+      maxBytes = 75;
+    } else {
+      current += ch;
+      currentBytes += chBytes;
+    }
+  }
+  if (current.length > 0) {
+    chunks.push(current);
+  }
+
+  return chunks.join(lineEnding);
+}
+
+/**
+ * Splits a property's parameter section (after the property name, starting with `;`)
+ * into individual `NAME=VALUE` segments while respecting quoted strings (RFC 5545 Section 3.2),
+ * and wraps unquoted parameter values containing RFC 6868 caret escapes (`^`) in double quotes.
+ */
+function quoteCaretEscapedParamSection(paramSection: string): string {
+  const segments: string[] = [];
+  let current = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < paramSection.length; i += 1) {
+    const ch = paramSection[i];
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      current += ch;
+    } else if (ch === ';' && !inQuotes) {
+      if (current.length > 0) {
+        segments.push(current);
+        current = '';
+      }
+    } else {
+      current += ch;
+    }
+  }
+  if (current.length > 0) {
+    segments.push(current);
+  }
+
+  const fixedSegments = segments.map((seg) => {
+    const eqIndex = seg.indexOf('=');
+    if (eqIndex === -1) return seg;
+    const name = seg.slice(0, eqIndex);
+    const val = seg.slice(eqIndex + 1);
+    if (!val.startsWith('"') && val.includes('^')) {
+      return `${name}="${val}"`;
+    }
+    return seg;
+  });
+
+  return fixedSegments.length > 0 ? `;${fixedSegments.join(';')}` : '';
+}
+
+/**
+ * Ensures any unquoted parameter value containing RFC 6868 caret escapes (e.g. `^n`)
+ * is wrapped in double quotes, and re-folds lines to 75 UTF-8 octets per RFC 5545 Section 3.1.
+ */
+function quoteCaretEscapedParameters(icsText: string): string {
+  const lineEnding = icsText.includes('\r\n') ? '\r\n' : '\n';
+  const unfolded = icsText.replace(/\r\n[ \t]|\n[ \t]/g, '');
+  const lines = unfolded.split(/\r\n|\n|\r/);
+
+  const fixedLines = lines.map((line) => {
+    let inQuotes = false;
+    let colonIndex = -1;
+    for (let i = 0; i < line.length; i += 1) {
+      const ch = line[i];
+      if (ch === '"') {
+        inQuotes = !inQuotes;
+      } else if (ch === ':' && !inQuotes) {
+        colonIndex = i;
+        break;
+      }
+    }
+    if (colonIndex === -1) return foldIcsLine(line, lineEnding);
+
+    const head = line.slice(0, colonIndex);
+    const semiIndex = head.indexOf(';');
+    if (semiIndex === -1 || !head.includes('^')) {
+      return foldIcsLine(line, lineEnding);
+    }
+
+    const propName = head.slice(0, semiIndex);
+    const paramSection = head.slice(semiIndex);
+    const fixedParams = quoteCaretEscapedParamSection(paramSection);
+    const value = line.slice(colonIndex);
+
+    return foldIcsLine(`${propName}${fixedParams}${value}`, lineEnding);
+  });
+
+  return fixedLines.join(lineEnding);
 }
 
 /**
@@ -387,5 +505,5 @@ export function mergeUpdateEventIcs(existingIcs: string, fields: EditableEventFi
   const nextSeq = Number.isFinite(currentSeq) ? currentSeq + 1 : 1;
   targetComp.updatePropertyWithValue('sequence', nextSeq);
 
-  return vcalendar.toString();
+  return quoteCaretEscapedParameters(vcalendar.toString());
 }
