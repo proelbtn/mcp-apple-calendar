@@ -1,5 +1,5 @@
 import ICAL from 'ical.js';
-import {CalDAVError, type CalendarEvent, type EditableEventFields} from './types.js';
+import {CalDAVError, type CalendarEvent, type EditableEventFields, type ICalExtraProperty} from './types.js';
 
 const MAX_RECURRENCE_OCCURRENCES = 500;
 const DATE_ONLY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
@@ -73,6 +73,41 @@ function getRecurrenceRuleString(component: ICAL.Component): string | undefined 
   return val !== null && val !== undefined ? String(val) : undefined;
 }
 
+const TYPED_VEVENT_PROPERTIES = new Set(['UID', 'SUMMARY', 'DTSTART', 'DTEND', 'DESCRIPTION', 'LOCATION', 'URL', 'RRULE', 'RECURRENCE-ID']);
+
+function extractExtraProperties(component: ICAL.Component): Readonly<Record<string, readonly ICalExtraProperty[]>> | undefined {
+  const result: Record<string, ICalExtraProperty[]> = {};
+
+  for (const prop of component.getAllProperties()) {
+    const propName = prop.name.toUpperCase();
+    if (TYPED_VEVENT_PROPERTIES.has(propName)) {
+      continue;
+    }
+
+    const rawValue = prop.getFirstValue();
+    const value = rawValue === undefined || rawValue === null ? '' : String(rawValue);
+
+    const jcalProp = prop.toJSON() as [string, Record<string, string | string[]>, ...unknown[]];
+    const rawParams = jcalProp[1] ?? {};
+    const normalizedParams: Record<string, string | readonly string[]> = {};
+    let hasParams = false;
+    for (const [paramKey, paramVal] of Object.entries(rawParams)) {
+      normalizedParams[paramKey.toUpperCase()] = paramVal;
+      hasParams = true;
+    }
+
+    const entry: ICalExtraProperty = hasParams ? {value, parameters: normalizedParams} : {value};
+    const existing = result[propName];
+    if (existing) {
+      existing.push(entry);
+    } else {
+      result[propName] = [entry];
+    }
+  }
+
+  return Object.keys(result).length > 0 ? result : undefined;
+}
+
 function buildCalendarEventRecord(
   event: ICAL.Event,
   component: ICAL.Component,
@@ -91,6 +126,7 @@ function buildCalendarEventRecord(
   const url = getOptionalStringProp(component, 'url');
   const description = event.description || undefined;
   const location = event.location || undefined;
+  const extraProperties = extractExtraProperties(component);
 
   return {
     calendarId: options.calendarId,
@@ -106,6 +142,7 @@ function buildCalendarEventRecord(
     ...(options.recurrenceRule !== undefined ? {recurrenceRule: options.recurrenceRule} : {}),
     isRecurring: options.isRecurring,
     ...(options.recurrenceId !== undefined ? {recurrenceId: options.recurrenceId} : {}),
+    ...(extraProperties !== undefined ? {extraProperties} : {}),
   };
 }
 
