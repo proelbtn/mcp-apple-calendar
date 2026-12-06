@@ -403,7 +403,15 @@ export function createCalDAVClient(options: CreateCalDAVClientOptions): CalDAVCl
     );
 
     const matched = perCalendar.flat().filter((event) => {
-      const haystack = [event.summary, event.description ?? '', event.location ?? ''].join('\n').toLowerCase();
+      const haystack = [
+        event.summary,
+        event.description ?? '',
+        event.location ?? '',
+        event.structuredLocation?.title ?? '',
+        event.structuredLocation?.address ?? '',
+      ]
+        .join('\n')
+        .toLowerCase();
       return haystack.includes(query);
     });
 
@@ -420,6 +428,7 @@ export function createCalDAVClient(options: CreateCalDAVClientOptions): CalDAVCl
       allDay: input.allDay,
       description: input.description,
       location: input.location,
+      structuredLocation: input.structuredLocation,
       url: input.url,
     });
 
@@ -463,6 +472,7 @@ export function createCalDAVClient(options: CreateCalDAVClientOptions): CalDAVCl
       input.allDay !== undefined ||
       input.description !== undefined ||
       input.location !== undefined ||
+      input.structuredLocation !== undefined ||
       input.url !== undefined;
 
     if (!hasEditableField) {
@@ -498,6 +508,7 @@ export function createCalDAVClient(options: CreateCalDAVClientOptions): CalDAVCl
       allDay: input.allDay,
       description: input.description,
       location: input.location,
+      structuredLocation: input.structuredLocation,
       url: input.url,
     });
 

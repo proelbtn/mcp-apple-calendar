@@ -6,19 +6,20 @@ Apple カレンダー（iCloud CalDAV）を参照・編集するためのリモ�
 
 ## 提供する MCP ツール
 
-| ツール名         | 種別 | 主なパラメータ                                                                          | 概要                                                                                       |
-| ---------------- | ---- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| `list_calendars` | 参照 | なし                                                                                    | `VEVENT` を扱うカレンダー一覧（`calendarId`, `name`, `color`, `readOnly`）を返します       |
-| `list_events`    | 参照 | `timeMin`, `timeMax`, `calendarId?`, `expandRecurring?`, `maxResults?`                  | 指定期間の予定一覧を UTC 基準で返します（`calendarId` 省略時は全カレンダー横断）           |
-| `get_event`      | 参照 | `calendarId`, `eventId`                                                                 | 単一予定の詳細と `etag` を取得します                                                       |
-| `search_events`  | 参照 | `query`, `calendarId?`, `timeMin?`, `timeMax?`, `maxResults?`                           | タイトル・説明・場所を大文字小文字区別なくキーワード検索します                             |
-| `create_event`   | 作成 | `calendarId`, `summary`, `start`, `end`, `allDay?`, `description?`, `location?`, `url?` | 新規予定を作成します（`If-None-Match: *`）                                                 |
-| `update_event`   | 更新 | `calendarId`, `eventId`, `etag`, および編集可能フィールド                               | 既存予定を `GET` し、指定された許可フィールドのみ差し替えて `If-Match` 付きで `PUT` します |
-| `delete_event`   | 削除 | `calendarId`, `eventId`, `etag`                                                         | 予定を削除します（`destructiveHint: true`）                                                |
+| ツール名         | 種別 | 主なパラメータ                                                                                                 | 概要                                                                                       |
+| ---------------- | ---- | -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `list_calendars` | 参照 | なし                                                                                                           | `VEVENT` を扱うカレンダー一覧（`calendarId`, `name`, `color`, `readOnly`）を返します       |
+| `list_events`    | 参照 | `timeMin`, `timeMax`, `calendarId?`, `expandRecurring?`, `maxResults?`                                         | 指定期間の予定一覧を UTC 基準で返します（`calendarId` 省略時は全カレンダー横断）           |
+| `get_event`      | 参照 | `calendarId`, `eventId`                                                                                        | 単一予定の詳細と `etag` を取得します                                                       |
+| `search_events`  | 参照 | `query`, `calendarId?`, `timeMin?`, `timeMax?`, `maxResults?`                                                  | タイトル・説明・場所を大文字小文字区別なくキーワード検索します                             |
+| `create_event`   | 作成 | `calendarId`, `summary`, `start`, `end`, `allDay?`, `description?`, `location?`, `structuredLocation?`, `url?` | 新規予定を作成します（`If-None-Match: *`）                                                 |
+| `update_event`   | 更新 | `calendarId`, `eventId`, `etag`, および編集可能フィールド                                                      | 既存予定を `GET` し、指定された許可フィールドのみ差し替えて `If-Match` 付きで `PUT` します |
+| `delete_event`   | 削除 | `calendarId`, `eventId`, `etag`                                                                                | 予定を削除します（`destructiveHint: true`）                                                |
 
 ### 編集可能フィールドの制限（安全設計）
 
-- `create_event` / `update_event` で変更できるのは **`summary`, `start`, `end`, `allDay`, `description`, `location`, `url`** の 7 フィールドのみです。
+- `create_event` / `update_event` で変更できるのは **`summary`, `start`, `end`, `allDay`, `description`, `location`, `structuredLocation`, `url`** の 8 フィールドのみです。
+  - `structuredLocation` は Apple Calendar の `X-APPLE-STRUCTURED-LOCATION`（`title`, `address?`, `latitude`, `longitude`, `radius?`）に対応します。`location` のみ指定時は `X-APPLE-STRUCTURED-LOCATION` を削除し、`structuredLocation` のみ指定時は `LOCATION` を削除、`location: ""` 指定時は両方を削除します。
 - Zod `.strict()` スキーマにより、それ以外のフィールド（`rrule`, `attendees`, `alarms`, `organizer` 等）はツール境界で拒否されます。
 - `update_event` は Read-Modify-Write（`GET` → 許可フィールドのみマージ → `If-Match` 付き `PUT`）で動作し、既存の `RRULE`、`VALARM`、`ATTENDEE`、`ORGANIZER`、`X-APPLE-*`、`VTIMEZONE` などのプロパティを保持します。
 - 日時はすべて **UTC（ISO 8601）** を基準とします（終日予定のみ `YYYY-MM-DD`、RFC 5545 に従い終了日は排他）。

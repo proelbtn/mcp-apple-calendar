@@ -31,6 +31,28 @@ export interface AppleCalendar {
 }
 
 /**
+ * Input payload for Apple Calendar structured location metadata (X-APPLE-STRUCTURED-LOCATION).
+ */
+export interface StructuredLocationInput {
+  readonly title: string;
+  readonly address?: string;
+  readonly latitude: number;
+  readonly longitude: number;
+  readonly radius?: number;
+}
+
+/**
+ * Parsed structured location metadata extracted from X-APPLE-STRUCTURED-LOCATION.
+ */
+export interface StructuredLocation {
+  readonly title?: string;
+  readonly address?: string;
+  readonly latitude: number;
+  readonly longitude: number;
+  readonly radius?: number;
+}
+
+/**
  * Strictly allowlisted editable fields shared by create_event and update_event.
  * Properties outside this set (such as RRULE, VALARM, ATTENDEE, X-APPLE-*) are never writable.
  */
@@ -41,6 +63,7 @@ export interface EditableEventFields {
   readonly allDay?: boolean;
   readonly description?: string | null;
   readonly location?: string | null;
+  readonly structuredLocation?: StructuredLocationInput | null;
   readonly url?: string | null;
 }
 
@@ -66,6 +89,7 @@ export interface CalendarEvent {
   readonly allDay: boolean;
   readonly description?: string;
   readonly location?: string;
+  readonly structuredLocation?: StructuredLocation;
   readonly url?: string;
   readonly recurrenceRule?: string;
   readonly isRecurring: boolean;
@@ -84,6 +108,7 @@ export interface CreateEventInput {
   readonly allDay?: boolean;
   readonly description?: string | null;
   readonly location?: string | null;
+  readonly structuredLocation?: StructuredLocationInput | null;
   readonly url?: string | null;
 }
 

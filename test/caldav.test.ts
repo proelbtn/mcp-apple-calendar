@@ -313,7 +313,7 @@ describe('iCalendar parsing, building, and Read-Modify-Write merging', () => {
     expect(updatedIcs).toContain('DTSTART:20260610T090000Z');
   });
 
-  it('deserializes and roundtrips RFC 6868 parameters (X-APPLE-STRUCTURED-LOCATION, ATTENDEE CN, multi-value) on update', () => {
+  it('deserializes and roundtrips RFC 6868 parameters (X-APPLE-STRUCTURED-LOCATION, ATTENDEE CN, multi-value) when location fields are omitted on update', () => {
     const existingIcs = [
       'BEGIN:VCALENDAR',
       'VERSION:2.0',
@@ -333,11 +333,12 @@ describe('iCalendar parsing, building, and Read-Modify-Write merging', () => {
     ].join('\r\n');
 
     const updatedIcs = mergeUpdateEventIcs(existingIcs, {
-      location: '大通公園',
+      summary: 'Updated Meeting',
     });
 
     const unfoldedUpdatedIcs = updatedIcs.replace(/\r\n[ \t]|\n[ \t]/g, '');
-    expect(unfoldedUpdatedIcs).toContain('LOCATION:大通公園');
+    expect(unfoldedUpdatedIcs).toContain('SUMMARY:Updated Meeting');
+    expect(unfoldedUpdatedIcs).toContain('LOCATION:札幌市時計台');
     expect(unfoldedUpdatedIcs).toContain('X-TITLE="札幌市時計台^n北海道札幌市中央区北1条西2丁目"');
     expect(unfoldedUpdatedIcs).toContain('X-ADDRESS=1-1-1 Example\\nFloor 2');
     expect(unfoldedUpdatedIcs).not.toContain('^^n');
@@ -348,7 +349,15 @@ describe('iCalendar parsing, building, and Read-Modify-Write merging', () => {
       etag: '"etag-2"',
     });
 
-    expect(parsed.location).toBe('大通公園');
+    expect(parsed.summary).toBe('Updated Meeting');
+    expect(parsed.location).toBe('札幌市時計台');
+    expect(parsed.structuredLocation).toEqual({
+      title: '札幌市時計台\n北海道札幌市中央区北1条西2丁目',
+      address: '1-1-1 Example\\nFloor 2',
+      latitude: 43.062571,
+      longitude: 141.353495,
+      radius: 100,
+    });
     expect(parsed.extraProperties?.ATTENDEE).toEqual([
       {
         value: 'mailto:babe@example.com',
@@ -369,6 +378,131 @@ describe('iCalendar parsing, building, and Read-Modify-Write merging', () => {
         },
       },
     ]);
+  });
+
+  it('builds X-APPLE-STRUCTURED-LOCATION with RFC 6868 encoding and Apple-native X-TITLE formatting', () => {
+    const withAddressIcs = buildNewEventIcs('evt-sloc-1', {
+      summary: 'Visit',
+      start: '2026-06-10T09:00:00Z',
+      end: '2026-06-10T10:00:00Z',
+      location: '札幌市時計台',
+      structuredLocation: {
+        title: '札幌市時計台',
+        address: '北海道札幌市中央区北1条西2丁目',
+        latitude: 43.062571,
+        longitude: 141.353495,
+        radius: 100,
+      },
+    });
+
+    const unfolded = withAddressIcs.replace(/\r\n[ \t]|\n[ \t]/g, '');
+    expect(unfolded).toContain('LOCATION:札幌市時計台');
+    expect(unfolded).toContain('X-APPLE-STRUCTURED-LOCATION;VALUE=URI;');
+    expect(unfolded).toContain('X-ADDRESS=北海道札幌市中央区北1条西2丁目');
+    expect(unfolded).toContain('X-APPLE-RADIUS=100');
+    expect(unfolded).toContain('X-APPLE-REFERENCEFRAME=1');
+    expect(unfolded).toContain('X-TITLE="札幌市時計台^n北海道札幌市中央区北1条西2丁目":geo:43.062571,141.353495');
+
+    const [parsed] = parseCalendarEventsFromIcs({icsText: withAddressIcs, calendarId: 'home'});
+    expect(parsed.structuredLocation).toEqual({
+      title: '札幌市時計台\n北海道札幌市中央区北1条西2丁目',
+      address: '北海道札幌市中央区北1条西2丁目',
+      latitude: 43.062571,
+      longitude: 141.353495,
+      radius: 100,
+    });
+    expect(parsed.extraProperties?.['X-APPLE-STRUCTURED-LOCATION']).toHaveLength(1);
+
+    const withoutAddressIcs = buildNewEventIcs('evt-sloc-2', {
+      summary: 'Pin Drop',
+      start: '2026-06-10T09:00:00Z',
+      end: '2026-06-10T10:00:00Z',
+      structuredLocation: {
+        title: 'Meeting Spot',
+        latitude: 35.681236,
+        longitude: 139.767125,
+      },
+    });
+    const [parsedNoAddr] = parseCalendarEventsFromIcs({icsText: withoutAddressIcs, calendarId: 'home'});
+    expect(parsedNoAddr.location).toBeUndefined();
+    expect(parsedNoAddr.structuredLocation).toEqual({
+      title: 'Meeting Spot',
+      latitude: 35.681236,
+      longitude: 139.767125,
+    });
+  });
+
+  it('applies location and structuredLocation transition rules and rejects contradictory inputs', () => {
+    const baseIcs = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'PRODID:-//Apple Inc.//macOS 15.0//EN',
+      'BEGIN:VEVENT',
+      'UID:evt-loc-matrix',
+      'DTSTAMP:20260601T000000Z',
+      'DTSTART:20260610T090000Z',
+      'DTEND:20260610T100000Z',
+      'SUMMARY:Matrix',
+      'LOCATION:Old Place',
+      'X-APPLE-STRUCTURED-LOCATION;VALUE=URI;X-APPLE-MAPKIT-HANDLE=stale-handle;X-TITLE=Old Place:geo:35.0,139.0',
+      'SEQUENCE:1',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n');
+
+    // 1. location only -> updates LOCATION and removes X-APPLE-STRUCTURED-LOCATION
+    const locationOnly = mergeUpdateEventIcs(baseIcs, {location: 'Zoom'});
+    const [parsedLocationOnly] = parseCalendarEventsFromIcs({icsText: locationOnly, calendarId: 'home'});
+    expect(parsedLocationOnly.location).toBe('Zoom');
+    expect(parsedLocationOnly.structuredLocation).toBeUndefined();
+    expect(parsedLocationOnly.extraProperties?.['X-APPLE-STRUCTURED-LOCATION']).toBeUndefined();
+
+    // 2. structuredLocation only -> removes LOCATION and replaces X-APPLE-STRUCTURED-LOCATION (dropping stale MapKit handle)
+    const structuredOnly = mergeUpdateEventIcs(baseIcs, {
+      structuredLocation: {
+        title: 'Tokyo Station',
+        latitude: 35.681236,
+        longitude: 139.767125,
+      },
+    });
+    const [parsedStructuredOnly] = parseCalendarEventsFromIcs({icsText: structuredOnly, calendarId: 'home'});
+    expect(parsedStructuredOnly.location).toBeUndefined();
+    expect(parsedStructuredOnly.structuredLocation).toEqual({
+      title: 'Tokyo Station',
+      latitude: 35.681236,
+      longitude: 139.767125,
+    });
+    expect(
+      parsedStructuredOnly.extraProperties?.['X-APPLE-STRUCTURED-LOCATION']?.[0].parameters?.['X-APPLE-MAPKIT-HANDLE'],
+    ).toBeUndefined();
+
+    // 3. both provided -> updates both
+    const both = mergeUpdateEventIcs(baseIcs, {
+      location: 'Tokyo Station',
+      structuredLocation: {
+        title: 'Tokyo Station',
+        latitude: 35.681236,
+        longitude: 139.767125,
+      },
+    });
+    const [parsedBoth] = parseCalendarEventsFromIcs({icsText: both, calendarId: 'home'});
+    expect(parsedBoth.location).toBe('Tokyo Station');
+    expect(parsedBoth.structuredLocation?.title).toBe('Tokyo Station');
+
+    // 4. location: "" -> clears both LOCATION and X-APPLE-STRUCTURED-LOCATION
+    const cleared = mergeUpdateEventIcs(baseIcs, {location: ''});
+    const [parsedCleared] = parseCalendarEventsFromIcs({icsText: cleared, calendarId: 'home'});
+    expect(parsedCleared.location).toBeUndefined();
+    expect(parsedCleared.structuredLocation).toBeUndefined();
+    expect(parsedCleared.extraProperties?.['X-APPLE-STRUCTURED-LOCATION']).toBeUndefined();
+
+    // 5. location: "" with structuredLocation -> validation_error
+    expect(() =>
+      mergeUpdateEventIcs(baseIcs, {
+        location: '',
+        structuredLocation: {title: 'Invalid', latitude: 35.0, longitude: 139.0},
+      }),
+    ).toThrow(CalDAVError);
   });
 });
 
@@ -573,6 +707,13 @@ describe('CalDAVClient HTTP flows', () => {
 
     expect(events).toHaveLength(1);
     expect(events[0].location).toBe('Apple Park');
+    expect(events[0].structuredLocation).toEqual({
+      title: 'Apple Park',
+      address: 'One Apple Park Way\nCupertino CA 95014',
+      latitude: 37.334606,
+      longitude: -122.009102,
+      radius: 72,
+    });
     expect(events[0].extraProperties).toEqual({
       STATUS: [
         {
