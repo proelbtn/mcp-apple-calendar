@@ -353,7 +353,6 @@ describe('iCalendar parsing, building, and Read-Modify-Write merging', () => {
     expect(parsed.location).toBe('札幌市時計台');
     expect(parsed.structuredLocation).toEqual({
       title: '札幌市時計台\n北海道札幌市中央区北1条西2丁目',
-      address: '1-1-1 Example\\nFloor 2',
       latitude: 43.062571,
       longitude: 141.353495,
       radius: 100,
@@ -380,33 +379,31 @@ describe('iCalendar parsing, building, and Read-Modify-Write merging', () => {
     ]);
   });
 
-  it('builds X-APPLE-STRUCTURED-LOCATION with RFC 6868 encoding and preserves title verbatim in X-TITLE', () => {
-    const withAddressIcs = buildNewEventIcs('evt-sloc-1', {
+  it('builds X-APPLE-STRUCTURED-LOCATION with RFC 6868 encoding without X-ADDRESS and preserves title verbatim in X-TITLE', () => {
+    const structuredIcs = buildNewEventIcs('evt-sloc-1', {
       summary: 'Visit',
       start: '2026-06-10T09:00:00Z',
       end: '2026-06-10T10:00:00Z',
       location: '札幌市時計台',
       structuredLocation: {
-        title: '札幌市時計台\n2階',
-        address: '北海道札幌市中央区北1条西2丁目',
+        title: '札幌市時計台\n北海道札幌市中央区北1条西2丁目',
         latitude: 43.062571,
         longitude: 141.353495,
         radius: 100,
       },
     });
 
-    const unfolded = withAddressIcs.replace(/\r\n[ \t]|\n[ \t]/g, '');
+    const unfolded = structuredIcs.replace(/\r\n[ \t]|\n[ \t]/g, '');
     expect(unfolded).toContain('LOCATION:札幌市時計台');
     expect(unfolded).toContain('X-APPLE-STRUCTURED-LOCATION;VALUE=URI;');
-    expect(unfolded).toContain('X-ADDRESS=北海道札幌市中央区北1条西2丁目');
+    expect(unfolded).not.toContain('X-ADDRESS=');
     expect(unfolded).toContain('X-APPLE-RADIUS=100');
     expect(unfolded).toContain('X-APPLE-REFERENCEFRAME=1');
-    expect(unfolded).toContain('X-TITLE="札幌市時計台^n2階":geo:43.062571,141.353495');
+    expect(unfolded).toContain('X-TITLE="札幌市時計台^n北海道札幌市中央区北1条西2丁目":geo:43.062571,141.353495');
 
-    const [parsed] = parseCalendarEventsFromIcs({icsText: withAddressIcs, calendarId: 'home'});
+    const [parsed] = parseCalendarEventsFromIcs({icsText: structuredIcs, calendarId: 'home'});
     expect(parsed.structuredLocation).toEqual({
-      title: '札幌市時計台\n2階',
-      address: '北海道札幌市中央区北1条西2丁目',
+      title: '札幌市時計台\n北海道札幌市中央区北1条西2丁目',
       latitude: 43.062571,
       longitude: 141.353495,
       radius: 100,
@@ -709,7 +706,6 @@ describe('CalDAVClient HTTP flows', () => {
     expect(events[0].location).toBe('Apple Park');
     expect(events[0].structuredLocation).toEqual({
       title: 'Apple Park',
-      address: 'One Apple Park Way\nCupertino CA 95014',
       latitude: 37.334606,
       longitude: -122.009102,
       radius: 72,

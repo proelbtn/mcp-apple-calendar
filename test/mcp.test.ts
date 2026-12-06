@@ -167,7 +167,6 @@ describe('MCP server (auth-free InMemoryTransport execution)', () => {
             end: '2026-06-11T10:00:00Z',
             structuredLocation: {
               title: 'Apple Park',
-              address: 'One Apple Park Way',
               latitude: 37.3346,
               longitude: -122.009,
               radius: 100,
@@ -180,7 +179,6 @@ describe('MCP server (auth-free InMemoryTransport execution)', () => {
         summary: 'New Event',
         structuredLocation: {
           title: 'Apple Park',
-          address: 'One Apple Park Way',
           latitude: 37.3346,
           longitude: -122.009,
           radius: 100,

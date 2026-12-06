@@ -7,8 +7,10 @@ const UTC_DATETIME_HINT =
 
 const structuredLocationSchema = z
   .object({
-    title: z.string().min(1).describe('Display name of the venue or place (stored in X-TITLE).'),
-    address: z.string().min(1).optional().describe('Formatted street/postal address (stored in X-ADDRESS).'),
+    title: z
+      .string()
+      .min(1)
+      .describe('Display name of the venue or place (stored in X-TITLE; optionally include address lines separated by newline).'),
     latitude: z.number().min(-90).max(90).describe('WGS84 latitude in decimal degrees.'),
     longitude: z.number().min(-180).max(180).describe('WGS84 longitude in decimal degrees.'),
     radius: z.number().min(0).optional().describe('Optional geofence radius in meters (stored in X-APPLE-RADIUS).'),
@@ -53,7 +55,7 @@ const searchEventsSchema = z
     query: z
       .string()
       .min(1)
-      .describe('Case-insensitive keyword matched against summary, description, location, and structuredLocation (title/address).'),
+      .describe('Case-insensitive keyword matched against summary, description, location, and structuredLocation.title.'),
     calendarId: z.string().min(1).optional().describe('Target calendarId from list_calendars. Omit to search across all calendars.'),
     timeMin: z.string().min(1).optional().describe('Optional lower bound in ISO 8601 UTC format (must be paired with timeMax).'),
     timeMax: z.string().min(1).optional().describe('Optional upper bound in ISO 8601 UTC format (must be paired with timeMin).'),
@@ -150,8 +152,7 @@ export function registerEventTools(server: McpServer, context: ToolContext): voi
   server.registerTool(
     'search_events',
     {
-      description:
-        'Searches Apple Calendar events by keyword across summary, description, location, and structuredLocation (title/address).',
+      description: 'Searches Apple Calendar events by keyword across summary, description, location, and structuredLocation.title.',
       inputSchema: searchEventsSchema,
       annotations: {
         readOnlyHint: true,
