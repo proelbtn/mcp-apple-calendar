@@ -1,6 +1,6 @@
 # mcp-apple-calendar
 
-Apple カレンダー（iCloud CalDAV）を参照・編集するためのリモート MCP（Model Context Protocol）サーバーです。Cloudflare Workers と Cloudflare Access を組み合わせて動作し、リポジトリをクローンして自分の環境変数・シークレットを設定するだけで誰でも自分の Apple アカウントでデプロイ・利用できます。
+Apple カレンダー（iCloud CalDAV）を参照・編集するためのリモート MCP（Model Context Protocol）サーバーです。Cloudflare Workers と Cloudflare Access（Managed OAuth）を組み合わせて動作し、リポジトリをクローンして自分の環境変数・シークレットを設定するだけで誰でも自分の Apple アカウントでデプロイ・利用できます。
 
 > **注意（Apple リマインダーについて）**: iOS 13 / macOS Catalina 以降、Apple リマインダーは CalDAV（`VTODO`）から独自の CloudKit 基盤へ移行したため、iCloud CalDAV とアプリ用パスワードでは現在のリマインダーへアクセスできません。本サーバーは Apple カレンダー（`VEVENT`）専用です。
 
@@ -73,57 +73,191 @@ npx @modelcontextprotocol/inspector
 2. **URL** に `http://localhost:8787/mcp` を入力（`.dev.vars` で `AUTH_BYPASS_FOR_LOCAL_DEV="true"` を設定しているため認証ヘッダは不要です）
 3. **Connect** をクリックし、**Tools** タブから `list_calendars` や `list_events` などを実行
 
-### 4. Cloudflare Access と本番デプロイ
+---
 
-リポジトリ内の `wrangler.jsonc` には個人ドメインやアカウント固有の値を一切含めていません。デプロイ時は各自の環境に合わせて設定してください。
+### 4. 本番セットアップと GitHub 自動 CD（`cf` CLI / Cloudflare Access）
 
-1. **Cloudflare Secrets の登録（Apple 認証情報）**:
+リポジトリ内の `wrangler.jsonc` には、誰でもクローンして利用できるよう個人ドメインや Access の設定値を一切含めていません。本番デプロイ時もアカウント固有値はリポジトリにコミットせず、Secret・Cloudflare 側の変数・または `.gitignore` 済みのローカル設定ファイルで管理します。
+
+> **カスタムドメインの階層に関する注意**
+> Cloudflare の無料 Universal SSL がカバーするのは 1 階層目のサブドメイン（例: `mcp-apple-calendar.example.com`）までです。`xxx.mcp.example.com` のような 2 階層目は有料の Advanced Certificate Manager が必要になるため、1 階層目のサブドメインを使用してください（同じ Cloudflare アカウントに対象ドメインのゾーンが存在する前提です）。
+
+#### 4.1 `cf` CLI へのログイン
+
+`devDependencies` に含まれる `cf` CLI を使って認証します:
+
+```bash
+npx cf auth login
+npx cf auth whoami
+```
+
+#### 4.2 Worker の初回デプロイと Secret 登録
+
+まずカスタムドメインを紐づけて Worker を初回デプロイし、Apple 認証情報を Secret として登録します:
+
+```bash
+# 初回デプロイ（カスタムドメインを作成）
+npx wrangler deploy --domain mcp-apple-calendar.example.com
+
+# Apple 認証情報を Secret として登録
+npx wrangler secret put APPLE_ID
+npx wrangler secret put APPLE_APP_SPECIFIC_PASSWORD
+
+# 登録済み Secret の確認
+npx cf workers secrets list --script-name mcp-apple-calendar
+```
+
+#### 4.3 `cf` コマンドで Cloudflare Access（Managed OAuth）を設定
+
+1. **IdP の設定**:
+   Cloudflare Zero Trust ダッシュボードの **Settings > Authentication > Login methods** から、ログインに使う IdP（GitHub または Google）を追加します。
+
+2. **Access Policy の確認・作成**:
+   既存の再利用可能ポリシーを使う場合は `id` を控えます。新しく作る場合は `create` します:
 
    ```bash
-   npx wrangler secret put APPLE_ID
-   npx wrangler secret put APPLE_APP_SPECIFIC_PASSWORD
+   npx cf zero-trust access policies list
+
+   # 新規作成する場合の例
+   npx cf zero-trust access policies create \
+     --body '{
+       "name": "mcp-apple-calendar-users",
+       "decision": "allow",
+       "include": [{"email": {"email": "you@example.com"}}]
+     }'
    ```
 
-2. **Cloudflare Access の設定とデプロイ**:
-   Cloudflare Zero Trust で対象ドメインの Access アプリケーションを作成し、Team Domain（`https://<your-team>.cloudflareaccess.com`）と Policy AUD を取得します。
+3. **Self-hosted Application の作成（Managed OAuth + DCR 有効化）**:
+   上で確認した `<POLICY_ID>` を指定し、Worker のカスタムドメインに対して Access アプリケーションを作成します:
 
-   `wrangler.jsonc` を直接編集せずローカル専用の `wrangler.local.jsonc`（`.gitignore` 済み）を作成してデプロイするか、`--var` フラグで渡すことを推奨します。
-
-   `wrangler.local.jsonc` の例:
-
-   ```jsonc
-   {
-     "$schema": "node_modules/wrangler/config-schema.json",
-     "name": "mcp-apple-calendar",
-     "main": "src/index.ts",
-     "compatibility_date": "2026-12-01",
-     "compatibility_flags": ["nodejs_compat"],
-     "workers_dev": false,
-     "preview_urls": false,
-     "observability": {
-       "enabled": true,
-       "head_sampling_rate": 1,
-     },
-     "routes": [
-       {
-         "pattern": "mcp-apple-calendar.example.com",
-         "custom_domain": true,
+   ```bash
+   npx cf zero-trust access applications create \
+     --body '{
+       "name": "MCP: Apple Calendar",
+       "domain": "mcp-apple-calendar.example.com",
+       "type": "self_hosted",
+       "session_duration": "24h",
+       "oauth_configuration": {
+         "enabled": true,
+         "dynamic_client_registration": {
+           "enabled": true,
+           "allowed_uris": [
+             "https://oauth-redirect.googleusercontent.com/r/*",
+             "https://oauth-redirect.googleusercontent.com/a/*",
+             "https://oauth-redirect-sandbox.googleusercontent.com/r/*",
+             "https://oauth-redirect-sandbox.googleusercontent.com/a/*",
+             "https://oauth-redirect-test.googleusercontent.com/r/*",
+             "https://oauth-redirect-test.googleusercontent.com/a/*"
+           ]
+         }
        },
-     ],
-     "vars": {
-       "APPLE_CALDAV_BASE_URL": "https://caldav.icloud.com",
-       "ACCESS_TEAM_DOMAIN": "https://your-team.cloudflareaccess.com",
-       "ACCESS_POLICY_AUD": "your-access-policy-aud",
-       "ALLOWED_EMAILS": "you@example.com",
-     },
-   }
+       "policies": ["<POLICY_ID>"]
+     }'
    ```
 
-   デプロイ:
+   > **Gemini Web 利用時に `allowed_uris` へ 6 パターン必要な理由**:
+   > Gemini Web は動的クライアント登録（DCR: `POST /cdn-cgi/access/oauth/registration`）の際、本番用だけでなく `oauth-redirect` / `oauth-redirect-sandbox` / `oauth-redirect-test` × `/r/*`・`/a/*` の計 6 つの `redirect_uris` を同時に送信します。Cloudflare Access はいずれか 1 つでも `allowed_uris` に一致しないと `400 invalid_client_metadata` で登録を拒否するため、6 パターンすべてを登録してください。
+
+4. **環境変数の反映**:
+   上記コマンドの出力 JSON に含まれる `aud` を確認し、Worker に `ACCESS_TEAM_DOMAIN`、`ACCESS_POLICY_AUD`、`ALLOWED_EMAILS` を反映します:
 
    ```bash
-   npx wrangler deploy -c wrangler.local.jsonc
+   npx wrangler deploy \
+     --domain mcp-apple-calendar.example.com \
+     --var "ACCESS_TEAM_DOMAIN:https://your-team.cloudflareaccess.com" \
+     --var "ACCESS_POLICY_AUD:<AUD>" \
+     --var "ALLOWED_EMAILS:you@example.com"
    ```
+
+#### 4.4 `cf` コマンドで GitHub からの自動 CD（Workers Builds）を設定
+
+Cloudflare の **Workers Builds（GitHub App 連携）** を使うと、GitHub Actions 用の `CLOUDFLARE_API_TOKEN` を管理せずに、`main` ブランチへの push をトリガーにして自動テスト・自動デプロイできます。
+
+> **前提**: Cloudflare Dashboard（**Workers & Pages**）上で、対象 GitHub アカウント／リポジトリへの Cloudflare GitHub App 連携が一度許可されている必要があります。
+
+1. **Worker の `script-tag`（内部 ID）と Build Token を確認・作成**:
+
+   ```bash
+   # Worker の情報（id / tag）を確認
+   npx cf workers get mcp-apple-calendar
+
+   # 既存の Build Token を確認（なければ作成）
+   npx cf builds tokens list
+   # npx cf builds tokens create --build-token-name "mcp-apple-calendar-build" --cloudflare-token-id "<API_TOKEN_ID>" --build-token-secret "<API_TOKEN_SECRET>"
+   ```
+
+2. **GitHub リポジトリ接続（`repos connections`）を作成**:
+
+   ```bash
+   npx cf builds repos connections upsert \
+     --provider-type github \
+     --provider-account-id "<GITHUB_ACCOUNT_ID>" \
+     --provider-account-name "<GITHUB_OWNER>" \
+     --repo-id "<GITHUB_REPO_ID>" \
+     --repo-name "mcp-apple-calendar"
+   ```
+
+   出力された `uuid`（`<REPO_CONNECTION_UUID>`）を控えます。
+
+3. **ビルドトリガー（`builds triggers`）を作成**:
+   `wrangler.jsonc` に個人設定（`routes` や `ACCESS_*`）を書かない運用のため、デプロイコマンドには `--keep-vars` を付けて Worker 側の環境変数（4.3 で設定した値）を保持するか、次の手順 4 のようにトリガー変数として渡します。
+
+   ```bash
+   npx cf builds triggers create \
+     --external-script-id "<WORKER_SCRIPT_TAG>" \
+     --repo-connection-uuid "<REPO_CONNECTION_UUID>" \
+     --build-token-uuid "<BUILD_TOKEN_UUID>" \
+     --trigger-name "Deploy main" \
+     --branch-includes main \
+     --build-command "npm ci && npm run typecheck && npm test" \
+     --deploy-command "npx wrangler deploy --keep-vars"
+   ```
+
+   > **注意（`--keep-vars` について）**:
+   > `wrangler deploy` はデフォルトで `wrangler.jsonc` に書かれていない環境変数を削除します。`ACCESS_TEAM_DOMAIN` 等をリポジトリにコミットせず Cloudflare 側に持たせる場合は、必ず `--keep-vars` を付けるか、以下の手順 4 で `--var` 経由で注入してください（Secret は `--keep-vars` の有無にかかわらず削除されません）。
+
+4. **（任意）トリガー側でドメインや Access 変数も宣言的に管理したい場合**:
+   `cf builds triggers environment-variables upsert` を使うと、ビルド・デプロイ時に使う変数を Cloudflare 側に保存できます:
+
+   ```bash
+   npx cf builds triggers environment-variables upsert "<TRIGGER_UUID>" \
+     --body '{
+       "CUSTOM_DOMAIN": "mcp-apple-calendar.example.com",
+       "ACCESS_TEAM_DOMAIN": "https://your-team.cloudflareaccess.com",
+       "ACCESS_POLICY_AUD": "<AUD>",
+       "ALLOWED_EMAILS": "you@example.com"
+     }'
+   ```
+
+   そのうえでトリガーの `--deploy-command` を以下のように更新すると、毎回の自動デプロイでドメインと変数が確実に同期されます:
+
+   ```bash
+   npx cf builds triggers update "<TRIGGER_UUID>" \
+     --deploy-command 'npx wrangler deploy --domain "$CUSTOM_DOMAIN" --var "ACCESS_TEAM_DOMAIN:$ACCESS_TEAM_DOMAIN" --var "ACCESS_POLICY_AUD:$ACCESS_POLICY_AUD" --var "ALLOWED_EMAILS:$ALLOWED_EMAILS"'
+   ```
+
+5. **プレビュー URL 対策と動作確認**:
+   - `wrangler.jsonc` で `workers_dev: false` と `preview_urls: false` を指定しているため、Access 未保護の URL は生成されません。
+   - 無駄なプレビュービルドを抑えたい場合は、Workers Builds 設定で Non-production branch builds を無効化してください。
+   - 手動でビルドを起動・ログ確認したい場合は以下を利用できます:
+
+     ```bash
+     npx cf builds create "<TRIGGER_UUID>"
+     npx cf builds list
+     npx cf builds logs "<BUILD_UUID>"
+     ```
+
+   ※ ローカルから手動デプロイしたい場合は、`.gitignore` 済みの `wrangler.local.jsonc` を作成して `npx wrangler deploy -c wrangler.local.jsonc` を実行する方法も利用できます。
+
+#### 4.5 MCP クライアントからの接続と監査ログ
+
+- **Gemini Web からの接続**:
+  1. **Customization > Connected Services > + Custom** を開く。
+  2. URL に `https://mcp-apple-calendar.example.com/mcp` を入力する。
+  3. Cloudflare Access のログイン画面で認可を完了し、`list_calendars` 等を呼び出して動作を確認する。
+- **監査ログの確認場所**:
+  - **OAuth 認証・認可の成否**: Cloudflare Zero Trust > **Logs > Access**（または `npx cf zero-trust access logs`）
+  - **JWT 検証・MCP ツール実行ログ**: Cloudflare Dashboard > Worker > **Logs**（または `npx wrangler tail`）
 
 ## 環境変数・シークレット一覧
 
@@ -140,6 +274,7 @@ npx @modelcontextprotocol/inspector
 ## 検証コマンド
 
 ```bash
+npm run format:check
 npm run typecheck
 npm test
 ```
