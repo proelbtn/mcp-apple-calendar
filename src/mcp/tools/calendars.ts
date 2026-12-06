@@ -13,11 +13,7 @@ export interface ToolContext {
 export async function executeToolWithAudit<T>(toolName: string, context: ToolContext, handler: () => Promise<T>) {
   try {
     const result = await handler();
-    context.auditLogger.log({
-      event: 'mcp.tool_call',
-      toolName,
-      status: 'ok',
-    });
+    context.auditLogger.info('mcp.tool_call', {toolName});
     return {
       content: [
         {
@@ -31,10 +27,8 @@ export async function executeToolWithAudit<T>(toolName: string, context: ToolCon
     const code = error instanceof CalDAVError ? error.code : 'internal_error';
     const status = error instanceof CalDAVError ? error.status : undefined;
 
-    context.auditLogger.log({
-      event: 'mcp.tool_call',
+    context.auditLogger.error('mcp.tool_call', {
       toolName,
-      status: 'error',
       reason: `${code}: ${message}`,
     });
 

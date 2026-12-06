@@ -4,38 +4,42 @@
 export type AuditEventType = 'auth.success' | 'auth.bypass' | 'auth.denied' | 'mcp.request' | 'mcp.tool_call';
 
 /**
- * Structured audit payload recorded to Workers Logs.
- * Never store raw JWTs, cookies, Apple IDs, or upstream secret values here.
+ * Supported audit log levels mapped to console methods.
  */
-export interface AuditLogEntry {
-  readonly event: AuditEventType;
-  readonly userEmail?: string;
-  readonly toolName?: string;
-  readonly status: 'ok' | 'denied' | 'error' | number;
-  readonly reason?: string;
-}
+export type AuditLogLevel = 'info' | 'warn' | 'error';
+
+/**
+ * Arbitrary structured metadata attached to an audit record.
+ * Never pass raw JWTs, cookies, Apple IDs, or upstream secret values here.
+ */
+export type AuditFields = Readonly<Record<string, unknown>>;
 
 /**
  * Abstraction for emitting structured audit events.
  */
 export interface AuditLogger {
-  log(entry: AuditLogEntry): void;
+  info(event: AuditEventType, fields?: AuditFields): void;
+  warn(event: AuditEventType, fields?: AuditFields): void;
+  error(event: AuditEventType, fields?: AuditFields): void;
 }
 
-/**
- * Formats a concise human-readable summary for Workers Logs list views.
- */
-export function formatAuditMessage(entry: AuditLogEntry): string {
-  const parts: string[] = [entry.event];
+function emitAuditLog(level: AuditLogLevel, event: AuditEventType, fields?: AuditFields): void {
+  const line = JSON.stringify({
+    ...fields,
+    type: 'audit',
+    timestamp: new Date().toISOString(),
+    level,
+    message: event,
+    event,
+  });
 
-  if (entry.toolName !== undefined) {
-    parts.push(entry.toolName);
+  if (level === 'error') {
+    console.error(line);
+  } else if (level === 'warn') {
+    console.warn(line);
+  } else {
+    console.log(line);
   }
-
-  parts.push(String(entry.status));
-
-  const base = parts.join(' ');
-  return entry.reason !== undefined ? `${base}: ${entry.reason}` : base;
 }
 
 /**
@@ -44,22 +48,14 @@ export function formatAuditMessage(entry: AuditLogEntry): string {
  */
 export function createConsoleAuditLogger(): AuditLogger {
   return {
-    log(entry: AuditLogEntry): void {
-      const record = {
-        type: 'audit',
-        timestamp: new Date().toISOString(),
-        message: formatAuditMessage(entry),
-        ...entry,
-      };
-      const line = JSON.stringify(record);
-
-      if (entry.status === 'error' || (typeof entry.status === 'number' && entry.status >= 500)) {
-        console.error(line);
-      } else if (entry.status === 'denied' || (typeof entry.status === 'number' && entry.status >= 400)) {
-        console.warn(line);
-      } else {
-        console.log(line);
-      }
+    info(event, fields) {
+      emitAuditLog('info', event, fields);
+    },
+    warn(event, fields) {
+      emitAuditLog('warn', event, fields);
+    },
+    error(event, fields) {
+      emitAuditLog('error', event, fields);
     },
   };
 }

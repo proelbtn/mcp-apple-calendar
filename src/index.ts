@@ -29,29 +29,19 @@ export async function handleFetch(request: Request, env: Env, _ctx: ExecutionCon
   const authResult = await verifyCloudflareAccessRequest(request, env);
 
   if (!authResult.ok) {
-    auditLogger.log({
-      event: 'auth.denied',
-      status: 'denied',
-      reason: authResult.reason,
-    });
+    auditLogger.warn('auth.denied', {reason: authResult.reason});
     return jsonResponse({error: 'Authentication failed', reason: authResult.reason}, authResult.status);
   }
 
   const {user} = authResult;
-  auditLogger.log({
-    event: user.authMode === 'local-bypass' ? 'auth.bypass' : 'auth.success',
+  auditLogger.info(user.authMode === 'local-bypass' ? 'auth.bypass' : 'auth.success', {
     userEmail: user.email,
-    status: 'ok',
   });
 
   const appleId = env.APPLE_ID?.trim() ?? '';
   const appSpecificPassword = env.APPLE_APP_SPECIFIC_PASSWORD?.trim() ?? '';
   if (appleId === '' || appSpecificPassword === '') {
-    auditLogger.log({
-      event: 'mcp.request',
-      status: 'error',
-      reason: 'misconfigured_apple_credentials',
-    });
+    auditLogger.error('mcp.request', {reason: 'misconfigured_apple_credentials'});
     return jsonResponse({error: 'Server Misconfiguration', reason: 'misconfigured_apple_credentials'}, 500);
   }
 
@@ -74,16 +64,17 @@ export async function handleFetch(request: Request, env: Env, _ctx: ExecutionCon
     await server.connect(transport);
     const response = await transport.handleRequest(request);
 
-    auditLogger.log({
-      event: 'mcp.request',
-      status: response.status,
-    });
+    if (response.status >= 500) {
+      auditLogger.error('mcp.request', {httpStatus: response.status});
+    } else if (response.status >= 400) {
+      auditLogger.warn('mcp.request', {httpStatus: response.status});
+    } else {
+      auditLogger.info('mcp.request', {httpStatus: response.status});
+    }
 
     return response;
   } catch (error: unknown) {
-    auditLogger.log({
-      event: 'mcp.request',
-      status: 'error',
+    auditLogger.error('mcp.request', {
       reason: error instanceof Error ? error.message : 'unknown_error',
     });
     return jsonResponse({error: 'Internal Server Error'}, 500);
