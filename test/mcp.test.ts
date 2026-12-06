@@ -92,8 +92,6 @@ function parseTextPayload(result: Awaited<ReturnType<Client['callTool']>>): Reco
 describe('MCP server (auth-free InMemoryTransport execution)', () => {
   it('registers all 7 tools with expected annotations and executes CRUD workflows', async () => {
     const server = createMcpServer({
-      requestId: 'local-test',
-      userEmail: 'local-dev@localhost',
       auditLogger: createConsoleAuditLogger(),
       caldavClient: createMockCalDAVClient(),
     });
@@ -177,6 +175,7 @@ describe('MCP server (auth-free InMemoryTransport execution)', () => {
           arguments: {
             calendarId: 'home',
             eventId: 'evt-1',
+            etag: '"etag-1"',
             summary: 'Updated Sync',
             location: '',
           },
@@ -188,7 +187,7 @@ describe('MCP server (auth-free InMemoryTransport execution)', () => {
       const deletedPayload = parseTextPayload(
         await client.callTool({
           name: 'delete_event',
-          arguments: {calendarId: 'home', eventId: 'evt-1'},
+          arguments: {calendarId: 'home', eventId: 'evt-1', etag: '"etag-2"'},
         }),
       );
       expect(deletedPayload).toEqual({
@@ -203,8 +202,6 @@ describe('MCP server (auth-free InMemoryTransport execution)', () => {
 
   it('rejects non-allowlisted fields on create_event and update_event and normalizes errors', async () => {
     const server = createMcpServer({
-      requestId: 'local-test',
-      userEmail: 'local-dev@localhost',
       auditLogger: createConsoleAuditLogger(),
       caldavClient: createMockCalDAVClient(),
     });
@@ -219,11 +216,31 @@ describe('MCP server (auth-free InMemoryTransport execution)', () => {
         arguments: {
           calendarId: 'home',
           eventId: 'evt-1',
+          etag: '"etag-1"',
           summary: 'Attempt RRULE Injection',
           rrule: 'FREQ=DAILY',
         },
       });
       expect(rejectedUpdate.isError).toBe(true);
+
+      const missingEtagUpdate = await client.callTool({
+        name: 'update_event',
+        arguments: {
+          calendarId: 'home',
+          eventId: 'evt-1',
+          summary: 'Missing ETag',
+        },
+      });
+      expect(missingEtagUpdate.isError).toBe(true);
+
+      const missingEtagDelete = await client.callTool({
+        name: 'delete_event',
+        arguments: {
+          calendarId: 'home',
+          eventId: 'evt-1',
+        },
+      });
+      expect(missingEtagDelete.isError).toBe(true);
 
       const rejectedCreate = await client.callTool({
         name: 'create_event',

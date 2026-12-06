@@ -332,6 +332,17 @@ export function parseCalendars(xmlText: string, calendarHomeUrl: string): readon
 }
 
 /**
+ * Strips any weak validator prefix (`W/`) from an ETag so it can be used in strong comparisons (`If-Match`).
+ */
+export function normalizeStrongEtag(etag: string | null | undefined): string | undefined {
+  if (etag === null || etag === undefined) {
+    return undefined;
+  }
+  const trimmed = etag.trim().replace(/^w\//i, '');
+  return trimmed === '' ? undefined : trimmed;
+}
+
+/**
  * Parses a CalDAV REPORT calendar-query response into raw calendar object entries.
  */
 export function parseCalendarQueryReport(xmlText: string): readonly RawCalendarObject[] {
@@ -354,7 +365,7 @@ export function parseCalendarQueryReport(xmlText: string): readonly RawCalendarO
       continue;
     }
 
-    const etag = extractText(prop.getetag);
+    const etag = normalizeStrongEtag(extractText(prop.getetag));
     objects.push({
       href,
       ...(etag !== undefined ? {etag} : {}),

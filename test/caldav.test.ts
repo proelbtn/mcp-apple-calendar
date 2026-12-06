@@ -422,6 +422,7 @@ describe('CalDAVClient HTTP flows', () => {
     const updated = await client.updateEvent({
       calendarId: 'home',
       eventId: 'evt-100',
+      etag: '"etag-v1"',
       summary: 'Renamed Event',
     });
     expect(updated.summary).toBe('Renamed Event');
@@ -535,6 +536,79 @@ describe('CalDAVClient HTTP flows', () => {
           value: 'true',
         },
       ],
+    });
+  });
+
+  it('strips weak ETag prefix W/ before sending If-Match on PUT', async () => {
+    let seenIfMatch: string | undefined;
+    const ics = buildNewEventIcs('evt-weak', {
+      summary: 'Weak ETag Event',
+      start: '2026-06-01T00:00:00Z',
+      end: '2026-06-01T01:00:00Z',
+    });
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = init?.method ?? 'GET';
+      const headers = new Headers(init?.headers);
+      if (method === 'PROPFIND' && url === 'https://caldav.icloud.com/') {
+        return new Response(
+          `<?xml version="1.0"?><multistatus xmlns="DAV:"><response><href>/</href><propstat><prop><current-user-principal><href>/123456789/principal/</href></current-user-principal></prop><status>HTTP/1.1 200 OK</status></propstat></response></multistatus>`,
+          {status: 207},
+        );
+      }
+      if (method === 'PROPFIND' && url === 'https://caldav.icloud.com/123456789/principal/') {
+        return new Response(
+          `<?xml version="1.0"?><multistatus xmlns="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><response><href>/123456789/principal/</href><propstat><prop><c:calendar-home-set><href>${CALENDAR_HOME_URL}</href></c:calendar-home-set></prop><status>HTTP/1.1 200 OK</status></propstat></response></multistatus>`,
+          {status: 207},
+        );
+      }
+      if (method === 'GET') {
+        expect(headers.get('accept-encoding')).toBe('identity');
+        return new Response(ics, {status: 200, headers: {ETag: 'W/"etag-weak"'}});
+      }
+      if (method === 'PUT') {
+        seenIfMatch = headers.get('if-match') ?? undefined;
+        return new Response(null, {status: 204, headers: {ETag: 'W/"etag-weak-v2"'}});
+      }
+      return new Response('Not Found', {status: 404});
+    };
+
+    const client = createCalDAVClient({
+      appleId: 'user@example.com',
+      appSpecificPassword: 'aaaa-bbbb-cccc-dddd',
+      fetchImpl: mockFetch,
+    });
+
+    const updated = await client.updateEvent({
+      calendarId: 'home',
+      eventId: 'evt-weak',
+      etag: 'W/"etag-weak"',
+      summary: 'Updated Weak ETag Event',
+    });
+
+    expect(seenIfMatch).toBe('"etag-weak"');
+    expect(updated.etag).toBe('"etag-weak-v2"');
+
+    await expect(
+      client.updateEvent({
+        calendarId: 'home',
+        eventId: 'evt-weak',
+        etag: '   ',
+        summary: 'Empty ETag',
+      }),
+    ).rejects.toMatchObject({
+      code: 'validation_error',
+    });
+
+    await expect(
+      client.deleteEvent({
+        calendarId: 'home',
+        eventId: 'evt-weak',
+        etag: '   ',
+      }),
+    ).rejects.toMatchObject({
+      code: 'validation_error',
     });
   });
 });

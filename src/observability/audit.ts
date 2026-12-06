@@ -4,41 +4,58 @@
 export type AuditEventType = 'auth.success' | 'auth.bypass' | 'auth.denied' | 'mcp.request' | 'mcp.tool_call';
 
 /**
- * Structured audit payload recorded to Workers Logs.
- * Never store raw JWTs, cookies, Apple IDs, or upstream secret values here.
+ * Supported audit log levels mapped to console methods.
  */
-export interface AuditLogEntry {
-  readonly event: AuditEventType;
-  readonly requestId: string;
-  readonly userEmail?: string;
-  readonly method?: string;
-  readonly path?: string;
-  readonly toolName?: string;
-  readonly status: 'ok' | 'denied' | 'error' | number;
-  readonly reason?: string;
-  readonly durationMs?: number;
-}
+export type AuditLogLevel = 'info' | 'warn' | 'error';
+
+/**
+ * Arbitrary structured metadata attached to an audit record.
+ * Never pass raw JWTs, cookies, Apple IDs, or upstream secret values here.
+ */
+export type AuditFields = Readonly<Record<string, unknown>>;
 
 /**
  * Abstraction for emitting structured audit events.
  */
 export interface AuditLogger {
-  log(entry: AuditLogEntry): void;
+  info(event: AuditEventType, fields?: AuditFields): void;
+  warn(event: AuditEventType, fields?: AuditFields): void;
+  error(event: AuditEventType, fields?: AuditFields): void;
+}
+
+function emitAuditLog(level: AuditLogLevel, event: AuditEventType, fields?: AuditFields): void {
+  const line = JSON.stringify({
+    ...fields,
+    type: 'audit',
+    timestamp: new Date().toISOString(),
+    level,
+    message: event,
+    event,
+  });
+
+  if (level === 'error') {
+    console.error(line);
+  } else if (level === 'warn') {
+    console.warn(line);
+  } else {
+    console.log(line);
+  }
 }
 
 /**
- * Creates an AuditLogger that writes single-line JSON records to console.log
+ * Creates an AuditLogger that writes single-line JSON records to console
  * for ingestion by Cloudflare Workers Logs.
  */
 export function createConsoleAuditLogger(): AuditLogger {
   return {
-    log(entry: AuditLogEntry): void {
-      const record = {
-        type: 'audit',
-        timestamp: new Date().toISOString(),
-        ...entry,
-      };
-      console.log(JSON.stringify(record));
+    info(event, fields) {
+      emitAuditLog('info', event, fields);
+    },
+    warn(event, fields) {
+      emitAuditLog('warn', event, fields);
+    },
+    error(event, fields) {
+      emitAuditLog('error', event, fields);
     },
   };
 }
