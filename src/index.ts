@@ -49,7 +49,6 @@ export async function handleFetch(request: Request, env: Env, _ctx: ExecutionCon
   if (appleId === '' || appSpecificPassword === '') {
     auditLogger.log({
       event: 'mcp.request',
-      userEmail: user.email,
       status: 'error',
       reason: 'misconfigured_apple_credentials',
     });
@@ -64,7 +63,6 @@ export async function handleFetch(request: Request, env: Env, _ctx: ExecutionCon
     });
 
     const server = createMcpServer({
-      userEmail: user.email,
       auditLogger,
       caldavClient,
     });
@@ -78,7 +76,6 @@ export async function handleFetch(request: Request, env: Env, _ctx: ExecutionCon
 
     auditLogger.log({
       event: 'mcp.request',
-      userEmail: user.email,
       status: response.status,
     });
 
@@ -86,7 +83,6 @@ export async function handleFetch(request: Request, env: Env, _ctx: ExecutionCon
   } catch (error: unknown) {
     auditLogger.log({
       event: 'mcp.request',
-      userEmail: user.email,
       status: 'error',
       reason: error instanceof Error ? error.message : 'unknown_error',
     });

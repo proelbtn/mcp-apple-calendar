@@ -3,7 +3,6 @@ import {CalDAVError, type CalDAVClient} from '../../caldav/types.js';
 import type {AuditLogger} from '../../observability/audit.js';
 
 export interface ToolContext {
-  readonly userEmail: string;
   readonly auditLogger: AuditLogger;
   readonly caldavClient: CalDAVClient;
 }
@@ -16,7 +15,6 @@ export async function executeToolWithAudit<T>(toolName: string, context: ToolCon
     const result = await handler();
     context.auditLogger.log({
       event: 'mcp.tool_call',
-      userEmail: context.userEmail,
       toolName,
       status: 'ok',
     });
@@ -35,7 +33,6 @@ export async function executeToolWithAudit<T>(toolName: string, context: ToolCon
 
     context.auditLogger.log({
       event: 'mcp.tool_call',
-      userEmail: context.userEmail,
       toolName,
       status: 'error',
       reason: `${code}: ${message}`,
