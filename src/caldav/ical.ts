@@ -526,7 +526,7 @@ function buildStructuredLocationProperty(component: ICAL.Component, input: Struc
     params['x-apple-radius'] = String(input.radius);
   }
   params['x-apple-referenceframe'] = '1';
-  params['x-title'] = trimmedAddress !== undefined ? `${title}\n${trimmedAddress}` : title;
+  params['x-title'] = title;
 
   return new ICAL.Property(['x-apple-structured-location', params, 'uri', `geo:${input.latitude},${input.longitude}`], component);
 }

@@ -8,7 +8,7 @@ const UTC_DATETIME_HINT =
 const structuredLocationSchema = z
   .object({
     title: z.string().min(1).describe('Display name of the venue or place (stored in X-TITLE).'),
-    address: z.string().min(1).optional().describe('Formatted street/postal address (stored in X-ADDRESS and appended to X-TITLE).'),
+    address: z.string().min(1).optional().describe('Formatted street/postal address (stored in X-ADDRESS).'),
     latitude: z.number().min(-90).max(90).describe('WGS84 latitude in decimal degrees.'),
     longitude: z.number().min(-180).max(180).describe('WGS84 longitude in decimal degrees.'),
     radius: z.number().min(0).optional().describe('Optional geofence radius in meters (stored in X-APPLE-RADIUS).'),
