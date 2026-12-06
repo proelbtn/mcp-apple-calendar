@@ -9,14 +9,12 @@ export type AuditEventType = 'auth.success' | 'auth.bypass' | 'auth.denied' | 'm
  */
 export interface AuditLogEntry {
   readonly event: AuditEventType;
-  readonly requestId: string;
   readonly userEmail?: string;
   readonly method?: string;
   readonly path?: string;
   readonly toolName?: string;
   readonly status: 'ok' | 'denied' | 'error' | number;
   readonly reason?: string;
-  readonly durationMs?: number;
 }
 
 /**
@@ -34,18 +32,9 @@ export function formatAuditMessage(entry: AuditLogEntry): string {
 
   if (entry.toolName !== undefined) {
     parts.push(entry.toolName);
-  } else if (entry.method !== undefined && entry.path !== undefined) {
-    parts.push(`${entry.method} ${entry.path}`);
   }
 
   parts.push(String(entry.status));
-
-  if (entry.userEmail !== undefined) {
-    parts.push(entry.userEmail);
-  }
-  if (entry.durationMs !== undefined) {
-    parts.push(`(${entry.durationMs}ms)`);
-  }
 
   const base = parts.join(' ');
   return entry.reason !== undefined ? `${base}: ${entry.reason}` : base;

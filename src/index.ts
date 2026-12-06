@@ -24,8 +24,6 @@ export async function handleFetch(request: Request, env: Env, _ctx: ExecutionCon
     return jsonResponse({error: 'Not Found'}, 404);
   }
 
-  const requestId = crypto.randomUUID();
-  const startedAt = Date.now();
   const auditLogger = createConsoleAuditLogger();
 
   const authResult = await verifyCloudflareAccessRequest(request, env);
@@ -33,12 +31,10 @@ export async function handleFetch(request: Request, env: Env, _ctx: ExecutionCon
   if (!authResult.ok) {
     auditLogger.log({
       event: 'auth.denied',
-      requestId,
       method: request.method,
       path: url.pathname,
       status: 'denied',
       reason: authResult.reason,
-      durationMs: Date.now() - startedAt,
     });
     return jsonResponse({error: 'Authentication failed', reason: authResult.reason}, authResult.status);
   }
@@ -46,7 +42,6 @@ export async function handleFetch(request: Request, env: Env, _ctx: ExecutionCon
   const {user} = authResult;
   auditLogger.log({
     event: user.authMode === 'local-bypass' ? 'auth.bypass' : 'auth.success',
-    requestId,
     userEmail: user.email,
     method: request.method,
     path: url.pathname,
@@ -58,13 +53,11 @@ export async function handleFetch(request: Request, env: Env, _ctx: ExecutionCon
   if (appleId === '' || appSpecificPassword === '') {
     auditLogger.log({
       event: 'mcp.request',
-      requestId,
       userEmail: user.email,
       method: request.method,
       path: url.pathname,
       status: 'error',
       reason: 'misconfigured_apple_credentials',
-      durationMs: Date.now() - startedAt,
     });
     return jsonResponse({error: 'Server Misconfiguration', reason: 'misconfigured_apple_credentials'}, 500);
   }
@@ -77,7 +70,6 @@ export async function handleFetch(request: Request, env: Env, _ctx: ExecutionCon
     });
 
     const server = createMcpServer({
-      requestId,
       userEmail: user.email,
       auditLogger,
       caldavClient,
@@ -92,25 +84,21 @@ export async function handleFetch(request: Request, env: Env, _ctx: ExecutionCon
 
     auditLogger.log({
       event: 'mcp.request',
-      requestId,
       userEmail: user.email,
       method: request.method,
       path: url.pathname,
       status: response.status,
-      durationMs: Date.now() - startedAt,
     });
 
     return response;
   } catch (error: unknown) {
     auditLogger.log({
       event: 'mcp.request',
-      requestId,
       userEmail: user.email,
       method: request.method,
       path: url.pathname,
       status: 'error',
       reason: error instanceof Error ? error.message : 'unknown_error',
-      durationMs: Date.now() - startedAt,
     });
     return jsonResponse({error: 'Internal Server Error'}, 500);
   }

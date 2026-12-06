@@ -8,7 +8,6 @@ import {registerEventTools} from './tools/events.js';
  * Dependencies required to construct an auth-independent McpServer instance.
  */
 export interface CreateMcpServerDependencies {
-  readonly requestId: string;
   readonly userEmail: string;
   readonly auditLogger: AuditLogger;
   readonly caldavClient: CalDAVClient;
@@ -26,7 +25,6 @@ export function createMcpServer(deps: CreateMcpServerDependencies): McpServer {
   });
 
   const toolContext = {
-    requestId: deps.requestId,
     userEmail: deps.userEmail,
     auditLogger: deps.auditLogger,
     caldavClient: deps.caldavClient,

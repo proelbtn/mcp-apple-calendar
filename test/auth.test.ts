@@ -101,48 +101,48 @@ describe('Console audit logger', () => {
       const logger = createConsoleAuditLogger();
       logger.log({
         event: 'mcp.request',
-        requestId: 'req-1',
         userEmail: 'user@example.com',
         method: 'POST',
         path: '/mcp',
         status: 200,
-        durationMs: 12,
       });
       logger.log({
         event: 'auth.denied',
-        requestId: 'req-2',
         method: 'GET',
         path: '/mcp',
         status: 'denied',
         reason: 'missing_access_jwt',
-        durationMs: 1,
       });
       logger.log({
         event: 'mcp.tool_call',
-        requestId: 'req-3',
         userEmail: 'user@example.com',
         toolName: 'update_event',
         status: 'error',
         reason: 'conflict: 412',
-        durationMs: 45,
       });
 
       expect(logSpy).toHaveBeenCalledTimes(1);
       expect(JSON.parse(logSpy.mock.calls[0][0] as string)).toMatchObject({
         type: 'audit',
-        message: 'mcp.request POST /mcp 200 user@example.com (12ms)',
+        message: 'mcp.request 200',
+        method: 'POST',
+        path: '/mcp',
+        userEmail: 'user@example.com',
       });
 
       expect(warnSpy).toHaveBeenCalledTimes(1);
       expect(JSON.parse(warnSpy.mock.calls[0][0] as string)).toMatchObject({
         type: 'audit',
-        message: 'auth.denied GET /mcp denied (1ms): missing_access_jwt',
+        message: 'auth.denied denied: missing_access_jwt',
+        method: 'GET',
+        path: '/mcp',
       });
 
       expect(errorSpy).toHaveBeenCalledTimes(1);
       expect(JSON.parse(errorSpy.mock.calls[0][0] as string)).toMatchObject({
         type: 'audit',
-        message: 'mcp.tool_call update_event error user@example.com (45ms): conflict: 412',
+        message: 'mcp.tool_call update_event error: conflict: 412',
+        userEmail: 'user@example.com',
       });
     } finally {
       logSpy.mockRestore();

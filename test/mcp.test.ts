@@ -92,7 +92,6 @@ function parseTextPayload(result: Awaited<ReturnType<Client['callTool']>>): Reco
 describe('MCP server (auth-free InMemoryTransport execution)', () => {
   it('registers all 7 tools with expected annotations and executes CRUD workflows', async () => {
     const server = createMcpServer({
-      requestId: 'local-test',
       userEmail: 'local-dev@localhost',
       auditLogger: createConsoleAuditLogger(),
       caldavClient: createMockCalDAVClient(),
@@ -203,7 +202,6 @@ describe('MCP server (auth-free InMemoryTransport execution)', () => {
 
   it('rejects non-allowlisted fields on create_event and update_event and normalizes errors', async () => {
     const server = createMcpServer({
-      requestId: 'local-test',
       userEmail: 'local-dev@localhost',
       auditLogger: createConsoleAuditLogger(),
       caldavClient: createMockCalDAVClient(),

@@ -3,7 +3,6 @@ import {CalDAVError, type CalDAVClient} from '../../caldav/types.js';
 import type {AuditLogger} from '../../observability/audit.js';
 
 export interface ToolContext {
-  readonly requestId: string;
   readonly userEmail: string;
   readonly auditLogger: AuditLogger;
   readonly caldavClient: CalDAVClient;
@@ -13,16 +12,13 @@ export interface ToolContext {
  * Wraps an MCP tool execution with audit logging and normalized error payloads.
  */
 export async function executeToolWithAudit<T>(toolName: string, context: ToolContext, handler: () => Promise<T>) {
-  const startedAt = Date.now();
   try {
     const result = await handler();
     context.auditLogger.log({
       event: 'mcp.tool_call',
-      requestId: context.requestId,
       userEmail: context.userEmail,
       toolName,
       status: 'ok',
-      durationMs: Date.now() - startedAt,
     });
     return {
       content: [
@@ -39,12 +35,10 @@ export async function executeToolWithAudit<T>(toolName: string, context: ToolCon
 
     context.auditLogger.log({
       event: 'mcp.tool_call',
-      requestId: context.requestId,
       userEmail: context.userEmail,
       toolName,
       status: 'error',
       reason: `${code}: ${message}`,
-      durationMs: Date.now() - startedAt,
     });
 
     return {
