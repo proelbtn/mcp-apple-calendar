@@ -8,7 +8,9 @@ import {registerEventTools} from './tools/events.js';
  * Dependencies required to construct an auth-independent McpServer instance.
  */
 export interface CreateMcpServerDependencies {
-  readonly requestId: string;
+  readonly traceId: string;
+  readonly requestId?: string;
+  readonly cfRay?: string;
   readonly userEmail: string;
   readonly auditLogger: AuditLogger;
   readonly caldavClient: CalDAVClient;
@@ -25,8 +27,26 @@ export function createMcpServer(deps: CreateMcpServerDependencies): McpServer {
     version: '1.0.0',
   });
 
+  const requestId = deps.requestId ?? deps.traceId;
+  const cfRayField = deps.cfRay !== undefined ? {cfRay: deps.cfRay} : {};
+
+  server.server.onerror = (error: Error) => {
+    deps.auditLogger.log({
+      event: 'mcp.error',
+      traceId: deps.traceId,
+      requestId,
+      ...cfRayField,
+      userEmail: deps.userEmail,
+      status: 'error',
+      errorCode: 'protocol_error',
+      reason: error.message,
+    });
+  };
+
   const toolContext = {
-    requestId: deps.requestId,
+    traceId: deps.traceId,
+    requestId,
+    ...cfRayField,
     userEmail: deps.userEmail,
     auditLogger: deps.auditLogger,
     caldavClient: deps.caldavClient,

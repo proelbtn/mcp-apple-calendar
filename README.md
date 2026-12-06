@@ -253,6 +253,10 @@ Cloudflare の **Workers Builds（GitHub App 連携）** を使うと、GitHub A
 - **監査ログの確認場所**:
   - **OAuth 認証・認可の成否**: Cloudflare Zero Trust > **Logs > Access**（または `npx cf zero-trust access logs`）
   - **JWT 検証・MCP ツール実行ログ**: Cloudflare Dashboard > Worker > **Logs**（または `npx wrangler tail`）
+- **トレース ID（`traceId`）による相関とエラーハンドリング**:
+  - リクエストヘッダに妥当な `X-Trace-Id` または W3C `traceparent` が含まれる場合はその値を引き継ぎ、未指定・不正値の場合はリクエストごとに UUID を自動生成します。
+  - すべての HTTP レスポンスに `X-Trace-Id` ヘッダを付与し、HTTP エラー JSON には `traceId`、MCP ツール結果には `_meta.traceId`、ツールエラーペイロードには `error.traceId` を返します。
+  - Workers Logs（`type: "audit"`）にも `traceId`（および `requestId`・`cfRay`）が記録されるため、MCP クライアント側で受け取った `traceId` を使って該当ログを直接追跡できます。
 
 ## 環境変数・シークレット一覧
 

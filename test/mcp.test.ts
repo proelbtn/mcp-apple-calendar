@@ -3,7 +3,19 @@ import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
 import {describe, expect, it} from 'vitest';
 import {CalDAVError, type CalDAVClient, type CalendarEvent} from '../src/caldav/types.js';
 import {createMcpServer} from '../src/mcp/server.js';
-import {createConsoleAuditLogger} from '../src/observability/audit.js';
+import type {AuditLogEntry, AuditLogger} from '../src/observability/audit.js';
+
+function createMemoryAuditLogger(): {readonly logger: AuditLogger; readonly entries: AuditLogEntry[]} {
+  const entries: AuditLogEntry[] = [];
+  return {
+    entries,
+    logger: {
+      log(entry: AuditLogEntry): void {
+        entries.push(entry);
+      },
+    },
+  };
+}
 
 function createMockCalDAVClient(): CalDAVClient {
   const sampleEvent: CalendarEvent = {
@@ -91,10 +103,12 @@ function parseTextPayload(result: Awaited<ReturnType<Client['callTool']>>): Reco
 
 describe('MCP server (auth-free InMemoryTransport execution)', () => {
   it('registers all 7 tools with expected annotations and executes CRUD workflows', async () => {
+    const audit = createMemoryAuditLogger();
     const server = createMcpServer({
-      requestId: 'local-test',
+      traceId: 'trace-crud-1',
+      requestId: 'req-crud-1',
       userEmail: 'local-dev@localhost',
-      auditLogger: createConsoleAuditLogger(),
+      auditLogger: audit.logger,
       caldavClient: createMockCalDAVClient(),
     });
 
@@ -128,8 +142,17 @@ describe('MCP server (auth-free InMemoryTransport execution)', () => {
         }
       }
 
-      const calendarsPayload = parseTextPayload(await client.callTool({name: 'list_calendars', arguments: {}}));
+      const calendarsResult = await client.callTool({name: 'list_calendars', arguments: {}});
+      expect(calendarsResult._meta).toEqual({traceId: 'trace-crud-1'});
+      const calendarsPayload = parseTextPayload(calendarsResult);
       expect(calendarsPayload.calendars).toHaveLength(1);
+      expect(audit.entries[0]).toMatchObject({
+        event: 'mcp.tool_call',
+        traceId: 'trace-crud-1',
+        requestId: 'req-crud-1',
+        toolName: 'list_calendars',
+        status: 'ok',
+      });
 
       const eventsPayload = parseTextPayload(
         await client.callTool({
@@ -202,10 +225,12 @@ describe('MCP server (auth-free InMemoryTransport execution)', () => {
   });
 
   it('rejects non-allowlisted fields on create_event and update_event and normalizes errors', async () => {
+    const audit = createMemoryAuditLogger();
     const server = createMcpServer({
-      requestId: 'local-test',
+      traceId: 'trace-err-1',
+      requestId: 'req-err-1',
       userEmail: 'local-dev@localhost',
-      auditLogger: createConsoleAuditLogger(),
+      auditLogger: audit.logger,
       caldavClient: createMockCalDAVClient(),
     });
 
@@ -242,13 +267,73 @@ describe('MCP server (auth-free InMemoryTransport execution)', () => {
         arguments: {calendarId: 'home', eventId: 'missing'},
       });
       expect(notFoundResult.isError).toBe(true);
+      expect(notFoundResult._meta).toEqual({traceId: 'trace-err-1'});
       expect(parseTextPayload(notFoundResult)).toEqual({
         error: {
           code: 'not_found',
           message: 'Event not found',
           status: 404,
+          traceId: 'trace-err-1',
         },
       });
+      expect(audit.entries).toContainEqual(
+        expect.objectContaining({
+          event: 'mcp.tool_call',
+          traceId: 'trace-err-1',
+          requestId: 'req-err-1',
+          toolName: 'get_event',
+          status: 'error',
+          errorCode: 'not_found',
+          httpStatus: 404,
+        }),
+      );
+    } finally {
+      await Promise.all([client.close(), server.close()]);
+    }
+  });
+
+  it('includes traceId on unexpected non-CalDAVError tool failures', async () => {
+    const audit = createMemoryAuditLogger();
+    const mockClient = createMockCalDAVClient();
+    const failingClient: CalDAVClient = {
+      ...mockClient,
+      async listCalendars() {
+        throw new Error('Unexpected upstream crash');
+      },
+    };
+    const server = createMcpServer({
+      traceId: 'trace-unexpected-1',
+      requestId: 'req-unexpected-1',
+      userEmail: 'local-dev@localhost',
+      auditLogger: audit.logger,
+      caldavClient: failingClient,
+    });
+
+    const client = new Client({name: 'test-client', version: '1.0.0'});
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    try {
+      const result = await client.callTool({name: 'list_calendars', arguments: {}});
+      expect(result.isError).toBe(true);
+      expect(result._meta).toEqual({traceId: 'trace-unexpected-1'});
+      expect(parseTextPayload(result)).toEqual({
+        error: {
+          code: 'internal_error',
+          message: 'Unexpected upstream crash',
+          traceId: 'trace-unexpected-1',
+        },
+      });
+      expect(audit.entries).toContainEqual(
+        expect.objectContaining({
+          event: 'mcp.tool_call',
+          traceId: 'trace-unexpected-1',
+          requestId: 'req-unexpected-1',
+          toolName: 'list_calendars',
+          status: 'error',
+          errorCode: 'internal_error',
+        }),
+      );
     } finally {
       await Promise.all([client.close(), server.close()]);
     }

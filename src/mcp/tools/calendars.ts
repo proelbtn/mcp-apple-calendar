@@ -3,7 +3,9 @@ import {CalDAVError, type CalDAVClient} from '../../caldav/types.js';
 import type {AuditLogger} from '../../observability/audit.js';
 
 export interface ToolContext {
+  readonly traceId: string;
   readonly requestId: string;
+  readonly cfRay?: string;
   readonly userEmail: string;
   readonly auditLogger: AuditLogger;
   readonly caldavClient: CalDAVClient;
@@ -14,11 +16,17 @@ export interface ToolContext {
  */
 export async function executeToolWithAudit<T>(toolName: string, context: ToolContext, handler: () => Promise<T>) {
   const startedAt = Date.now();
+  const traceFields = {
+    traceId: context.traceId,
+    requestId: context.requestId,
+    ...(context.cfRay !== undefined ? {cfRay: context.cfRay} : {}),
+  };
+
   try {
     const result = await handler();
     context.auditLogger.log({
       event: 'mcp.tool_call',
-      requestId: context.requestId,
+      ...traceFields,
       userEmail: context.userEmail,
       toolName,
       status: 'ok',
@@ -31,6 +39,9 @@ export async function executeToolWithAudit<T>(toolName: string, context: ToolCon
           text: JSON.stringify(result, null, 2),
         },
       ],
+      _meta: {
+        traceId: context.traceId,
+      },
     };
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : 'unknown_error';
@@ -39,10 +50,12 @@ export async function executeToolWithAudit<T>(toolName: string, context: ToolCon
 
     context.auditLogger.log({
       event: 'mcp.tool_call',
-      requestId: context.requestId,
+      ...traceFields,
       userEmail: context.userEmail,
       toolName,
       status: 'error',
+      errorCode: code,
+      ...(status !== undefined ? {httpStatus: status} : {}),
       reason: `${code}: ${message}`,
       durationMs: Date.now() - startedAt,
     });
@@ -57,6 +70,7 @@ export async function executeToolWithAudit<T>(toolName: string, context: ToolCon
               error: {
                 code,
                 message,
+                traceId: context.traceId,
                 ...(status !== undefined ? {status} : {}),
               },
             },
@@ -65,6 +79,9 @@ export async function executeToolWithAudit<T>(toolName: string, context: ToolCon
           ),
         },
       ],
+      _meta: {
+        traceId: context.traceId,
+      },
     };
   }
 }
