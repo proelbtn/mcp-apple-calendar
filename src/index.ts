@@ -24,48 +24,24 @@ export async function handleFetch(request: Request, env: Env, _ctx: ExecutionCon
     return jsonResponse({error: 'Not Found'}, 404);
   }
 
-  const requestId = crypto.randomUUID();
-  const startedAt = Date.now();
   const auditLogger = createConsoleAuditLogger();
 
   const authResult = await verifyCloudflareAccessRequest(request, env);
 
   if (!authResult.ok) {
-    auditLogger.log({
-      event: 'auth.denied',
-      requestId,
-      method: request.method,
-      path: url.pathname,
-      status: 'denied',
-      reason: authResult.reason,
-      durationMs: Date.now() - startedAt,
-    });
+    auditLogger.warn('auth.denied', {reason: authResult.reason});
     return jsonResponse({error: 'Authentication failed', reason: authResult.reason}, authResult.status);
   }
 
   const {user} = authResult;
-  auditLogger.log({
-    event: user.authMode === 'local-bypass' ? 'auth.bypass' : 'auth.success',
-    requestId,
+  auditLogger.info(user.authMode === 'local-bypass' ? 'auth.bypass' : 'auth.success', {
     userEmail: user.email,
-    method: request.method,
-    path: url.pathname,
-    status: 'ok',
   });
 
   const appleId = env.APPLE_ID?.trim() ?? '';
   const appSpecificPassword = env.APPLE_APP_SPECIFIC_PASSWORD?.trim() ?? '';
   if (appleId === '' || appSpecificPassword === '') {
-    auditLogger.log({
-      event: 'mcp.request',
-      requestId,
-      userEmail: user.email,
-      method: request.method,
-      path: url.pathname,
-      status: 'error',
-      reason: 'misconfigured_apple_credentials',
-      durationMs: Date.now() - startedAt,
-    });
+    auditLogger.error('mcp.request', {reason: 'misconfigured_apple_credentials'});
     return jsonResponse({error: 'Server Misconfiguration', reason: 'misconfigured_apple_credentials'}, 500);
   }
 
@@ -77,8 +53,6 @@ export async function handleFetch(request: Request, env: Env, _ctx: ExecutionCon
     });
 
     const server = createMcpServer({
-      requestId,
-      userEmail: user.email,
       auditLogger,
       caldavClient,
     });
@@ -90,27 +64,18 @@ export async function handleFetch(request: Request, env: Env, _ctx: ExecutionCon
     await server.connect(transport);
     const response = await transport.handleRequest(request);
 
-    auditLogger.log({
-      event: 'mcp.request',
-      requestId,
-      userEmail: user.email,
-      method: request.method,
-      path: url.pathname,
-      status: response.status,
-      durationMs: Date.now() - startedAt,
-    });
+    if (response.status >= 500) {
+      auditLogger.error('mcp.request', {httpStatus: response.status});
+    } else if (response.status >= 400) {
+      auditLogger.warn('mcp.request', {httpStatus: response.status});
+    } else {
+      auditLogger.info('mcp.request', {httpStatus: response.status});
+    }
 
     return response;
   } catch (error: unknown) {
-    auditLogger.log({
-      event: 'mcp.request',
-      requestId,
-      userEmail: user.email,
-      method: request.method,
-      path: url.pathname,
-      status: 'error',
+    auditLogger.error('mcp.request', {
       reason: error instanceof Error ? error.message : 'unknown_error',
-      durationMs: Date.now() - startedAt,
     });
     return jsonResponse({error: 'Internal Server Error'}, 500);
   }
